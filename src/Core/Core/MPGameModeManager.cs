@@ -121,6 +121,9 @@ public class MPGameModeManager {
 		// 一直设置种子, 相同种子而跳过设置种子会导致种子重随机
 		if (data.seed is int value) 
 			WorldLoader.SetPresetSeed(value.ToString());
+		// 新一局: 主机重置客户端种子纪元 (所有当前成员从第一关开始生效)
+		if (data.seed is int runSeed && MPSteamworks.IsHost)
+			WKMPMod.World.SeedSplit.Instance.HostResetForRun(runSeed);
 		// 设置为已经初始化地图
 		MPCore.SetStatus(MPStatus.INIT_MASK, MPStatus.Initialized);
 		// 手动重载地图
