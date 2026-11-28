@@ -378,6 +378,31 @@ public class SeedSplit : Singleton<SeedSplit>, ISyncModule {
 		}
 	}
 
+	/// <summary>
+	/// Give items (and roaches, which are items too) spawned at runtime by a summed spawner a scene id built from
+	/// the spawner path, the client-seed index and the spawn index. Must run before their Start.
+	/// </summary>
+	public static void TagSpawned(Component spawner, int seedIndex, IEnumerable<GameObject> spawned) {
+		string path = MPUtil.BuildFullPath(spawner.transform);
+		int k = 0;
+		foreach (var go in spawned) {
+			if (go == null) continue;
+			foreach (var item in go.GetComponentsInChildren<Item_Object>(true)) {
+				ulong id = MPUtil.Hash64($"sceneItem:{path}#s{seedIndex}#{k++}");
+				var identity = item.GetComponent<NetworkedItem>() ?? item.gameObject.AddComponent<NetworkedItem>();
+				identity.SetupIdentity(id, identity.prefabKey, default, ItemType.SceneItem, false);
+			}
+		}
+	}
+
+	/// <summary>Children of parent added after index 'from'.</summary>
+	public static List<GameObject> NewChildren(Transform? parent, int from) {
+		var list = new List<GameObject>();
+		if (parent == null) return list;
+		for (int i = Math.Max(0, from); i < parent.childCount; i++) list.Add(parent.GetChild(i).gameObject);
+		return list;
+	}
+
 	#endregion
 }
 
@@ -449,7 +474,9 @@ public static class Patch_SeedSplit_SpawnEntityByID {
 			int copy = 0;
 			for (int i = 0; i < rolls.Length; i++) {
 				if (!__instance.spawnSettings.RandomCheck(ref rolls[i])) continue;
-				SpawnNow(__instance, copy++);
+				var go = SpawnNow(__instance, copy);
+				if (go != null) SeedSplit.TagSpawned(__instance, copy, new[] { go });
+				copy++;
 			}
 			return false;
 		} catch (Exception ex) {
@@ -458,9 +485,9 @@ public static class Patch_SeedSplit_SpawnEntityByID {
 		}
 	}
 
-	private static void SpawnNow(UT_SpawnEntityByID s, int copy) {
+	private static GameObject? SpawnNow(UT_SpawnEntityByID s, int copy) {
 		GameObject asset = CL_AssetManager.GetAssetGameObject(s.idToSpawn, s.customDatabase);
-		if (asset == null) return;
+		if (asset == null) return null;
 		Transform parent = s.customParent != null ? s.customParent : s.transform;
 		GameObject go = Object.Instantiate(asset, s.transform.position + SeedSplit.CopyOffset(copy), s.transform.rotation, parent);
 		if (s.forceKinematicIfRigidbody && go.TryGetComponent<Rigidbody>(out var rb)) rb.isKinematic = true;
@@ -471,6 +498,7 @@ public static class Patch_SeedSplit_SpawnEntityByID {
 		}
 		if (s.saveSpawnedObject && go.TryGetComponent<GameEntity>(out var entity)) entity.canSave = true;
 		s.hasSpawned = true;
+		return go;
 	}
 }
 
@@ -489,16 +517,25 @@ public static class Patch_SeedSplit_SPTSpawner {
 			if (__instance.spawnLocation == null) __instance.spawnLocation = __instance.transform;
 			var loc = __instance.spawnLocation;
 			Vector3 home = loc.position;
+			bool parentToLevel = __instance.setParentToCurrentLevel;
+			var scene = __instance.gameObject.scene;
 			_inner = true;
+			__instance.setParentToCurrentLevel = false;
 			try {
 				for (int i = 0; i < rolls.Length; i++) {
+					var before = new HashSet<GameObject>(scene.GetRootGameObjects());
 					RngRef(__instance) = rolls[i];
 					loc.position = home + SeedSplit.CopyOffset(i);
 					__instance.Spawn(spawnID);
 					rolls[i] = RngRef(__instance);
+					var spawned = scene.GetRootGameObjects().Where(g => !before.Contains(g)).ToList();
+					SeedSplit.TagSpawned(__instance, i, spawned);
+					if (parentToLevel && WorldLoader.initialized && WorldLoader.instance.GetCurrentLevel()?.GetLevel() != null)
+						foreach (var g in spawned) g.transform.parent = WorldLoader.instance.GetCurrentLevel().GetLevel().transform;
 				}
 			} finally {
 				loc.position = home;
+				__instance.setParentToCurrentLevel = parentToLevel;
 				_inner = false;
 			}
 			return false;
@@ -527,10 +564,13 @@ public static class Patch_SeedSplit_TriggerSpawner {
 			var rolls = SeedSplit.Instance.Rolls(__instance);
 			_inner = true;
 			try {
+				var parent = __instance.transform.parent;
 				for (int i = 0; i < rolls.Length; i++) {
+					int from = parent != null ? parent.childCount : 0;
 					RngRef(__instance) = rolls[i];
 					__instance.Spawn();
 					rolls[i] = RngRef(__instance);
+					SeedSplit.TagSpawned(__instance, i, SeedSplit.NewChildren(parent, from));
 				}
 			} finally {
 				_inner = false;
@@ -577,3 +617,21 @@ public static class Patch_SeedSplit_VendingBuy {
 }
 
 #endregion
+
+// Roaches are items: catching one already syncs as a scene item pickup. Squishing one is a kill, sync it as removal.
+[HarmonyPatch(typeof(DEN_Roach), nameof(DEN_Roach.Kill))]
+public static class Patch_SeedSplit_RoachKill {
+	private static readonly AccessTools.FieldRef<GameEntity, bool> DeadRef = AccessTools.FieldRefAccess<GameEntity, bool>("dead");
+
+	private static void Prefix(DEN_Roach __instance, out bool __state) => __state = DeadRef(__instance);
+
+	private static void Postfix(DEN_Roach __instance, bool __state) {
+		try {
+			if (__state || !DeadRef(__instance) || !SeedSplit.Active) return;
+			if (__instance.TryGetComponent<NetworkedItem>(out var identity) && identity.itemCreateType == ItemType.SceneItem && identity.networkId != 0)
+				SceneItemModule.Instance.NotifyLocalRemove(identity);
+		} catch (Exception ex) {
+			MPMain.LogError($"[SeedSplit] RoachKill: {ex}");
+		}
+	}
+}
