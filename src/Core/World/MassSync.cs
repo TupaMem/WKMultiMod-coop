@@ -32,6 +32,8 @@ namespace WKMPMod.World;
 /// Scripted <see cref="UT_GooController"/> events are forwarded to the owner; automatic trigger-zone events are
 /// applied once (the first player wins), and automatic raises wait until no living player is below the target height.
 /// A player on a shortcut runs its own local mass and is left out of the team mass while it is in a separate frame.
+/// A player locked under a closed SiloDoor runs a local phantom mass at the shared coordinates (it still counts in
+/// the team formula until death, but never owns or broadcasts the shared mass).
 /// A client that receives nothing for <see cref="CLIENT_TIMEOUT"/> seconds falls back to the vanilla local simulation
 /// (no lobby-host migration yet).
 /// </para>
@@ -50,6 +52,8 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 	private const byte KIND_PROGRESS = 1;  // player -> everyone
 	private const byte KIND_EVENT = 2;     // player -> owner
 	private const byte KIND_OWNER = 3;     // host -> everyone
+	public const byte KIND_DOOR_CROSS = 4; // client -> host: the local player passed a SiloDoor
+	public const byte KIND_DOOR_CLOSE = 5; // host -> everyone: close that SiloDoor
 
 	private const byte FLAG_ACTIVE = 1 << 0;
 	private const byte FLAG_STARTED = 1 << 1;
@@ -77,6 +81,12 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 	/// <summary>Progress packet flag: this player is on a shortcut branch in a separate coordinate frame.</summary>
 	private const byte PROGRESS_SEPARATE = 1 << 0;
 
+	/// <summary>Progress packet flag: this player currently runs a locked-out phantom mass at the shared coordinates.</summary>
+	private const byte PROGRESS_PHANTOM = 1 << 1;
+
+	/// <summary>Progress packet flag: this player is inside a rest chamber (the world and its mass are hidden).</summary>
+	private const byte PROGRESS_CHAMBER = 1 << 2;
+
 	private const float RAISE_MARGIN = 2f;
 
 	public readonly struct State {
@@ -102,6 +112,8 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 		public float SpeedMult;
 		public float Slow;
 		public bool Separate;
+		public bool Phantom;
+		public bool Chamber;
 		public float Time;
 	}
 
@@ -121,11 +133,17 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 	/// <summary>Set by the shortcut module while this player runs its own local mass.</summary>
 	public static bool LocalOwnership { get; set; }
 
+	/// <summary>Set by the door module while this player runs a locked-out phantom mass at the shared coordinates.</summary>
+	public static bool PhantomOwnership { get; set; }
+
+	/// <summary>Set by the chamber patches while the local player is inside a rest chamber (the world is hidden).</summary>
+	public static bool InChamber { get; set; }
+
 	/// <summary>Shared mass mirrors/authority is in effect for the local player.</summary>
-	public static bool Active => SharedMode && !LocalOwnership;
+	public static bool Active => SharedMode && !LocalOwnership && !PhantomOwnership;
 
 	/// <summary>The local player currently simulates the shared mass and broadcasts it.</summary>
-	public static bool IsOwner => Active && Instance._ownerId == MPSteamworks.UserSteamId;
+	public static bool IsOwner => Active && !InChamber && Instance._ownerId == MPSteamworks.UserSteamId;
 
 	/// <summary>A non-owner currently mirrors the owner's state (as opposed to the timeout fallback).</summary>
 	public static bool Mirroring => Active && !IsOwner && Instance._hasState;
@@ -193,7 +211,10 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 	public void ReadyUpdate(float deltaTime) {
 		// a campaign shortcut player runs their own local mass until the world merges back into the main route
 		LocalOwnership = SharedMode && ShortcutMergeModule.ModeOn && ShortcutMergeModule.InSeparateFrame;
-		if (!SharedMode) return;
+		if (!SharedMode) {
+			PhantomOwnership = false;
+			return;
+		}
 		if (_ownerId == 0 || !MPSteamworks.Instance.MemberIDs.Contains(_ownerId)) {
 			_ownerId = MPSteamworks.Instance.HostSteamId;
 			_seq = 0;
@@ -209,9 +230,10 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 	/// once the host is back on the main route. Runs once a second; assignments are reliable packets.
 	/// </summary>
 	private void UpdateOwnership() {
-		if (LocalOwnership) {
-			// the host runs its own shortcut mass; another main-route player keeps the shared mass going
-			bool ownerOk = _ownerId != MPSteamworks.UserSteamId && !IsSeparate(_ownerId);
+		if (LocalOwnership || PhantomOwnership || InChamber) {
+			// the host runs its own shortcut/phantom/chamber state; another main-route player keeps the shared mass going
+			bool ownerOk = _ownerId != MPSteamworks.UserSteamId
+				&& !IsSeparate(_ownerId) && !IsPhantom(_ownerId) && !IsChamber(_ownerId);
 			if (ownerOk) {
 				// repeat the assignment so peers that joined after it also know the owner
 				BroadcastOwner(_ownerId);
@@ -221,7 +243,7 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 			if (next != 0) {
 				AssignOwner(next);
 			} else if (_ownerId != MPSteamworks.UserSteamId) {
-				// nobody is on the main route: keep the state, but do not broadcast the shortcut mass as shared
+				// nobody is on the main route: keep the state, but do not broadcast a local mass as shared
 				_ownerId = MPSteamworks.UserSteamId;
 				_seq = 0;
 				MPMain.LogInfo("[MassSync] no main-route client to own the shared mass");
@@ -231,13 +253,13 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 		if (_ownerId != MPSteamworks.UserSteamId) AssignOwner(MPSteamworks.UserSteamId);
 	}
 
-	/// <summary>Lowest-id player on the main route with a fresh progress report.</summary>
+	/// <summary>Lowest-id player on the main route with a fresh progress report, no phantom mass and not in a chamber.</summary>
 	private IDType PickDelegate() {
 		IDType best = 0;
 		foreach (var id in MPSteamworks.Instance.MemberIDs) {
 			if (id == MPSteamworks.UserSteamId) continue;
 			if (!_progress.TryGetValue(id, out var report) || Time.unscaledTime - report.Time > PROGRESS_STALE) continue;
-			if (report.Separate) continue;
+			if (report.Separate || report.Phantom || report.Chamber) continue;
 			if (best == 0 || id < best) best = id;
 		}
 		return best;
@@ -282,6 +304,7 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 		_seenEvents.Clear();
 		_pendingRaise = null;
 		_teamLevel = null;
+		InChamber = false;
 	}
 
 	public void OnLeave() {
@@ -290,6 +313,7 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 		_seq = 0;
 		_ownerId = 0;
 		LocalOwnership = false;
+		PhantomOwnership = false;
 	}
 
 	public void OnEnd() => OnLeave();
@@ -324,13 +348,16 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 			}
 			if (kind == KIND_PROGRESS) {
 				if (senderId == MPSteamworks.UserSteamId) return;
+				byte flags = reader.GetByte();
 				_progress[senderId] = new Progress {
 					Ordinal = reader.GetInt(),
 					Travel = reader.GetFloat(),
 					Resist = reader.GetFloat(),
 					SpeedMult = reader.GetFloat(),
 					Slow = reader.GetFloat(),
-					Separate = (reader.GetByte() & PROGRESS_SEPARATE) != 0,
+					Separate = (flags & PROGRESS_SEPARATE) != 0,
+					Phantom = (flags & PROGRESS_PHANTOM) != 0,
+					Chamber = (flags & PROGRESS_CHAMBER) != 0,
 					Time = Time.unscaledTime,
 				};
 				return;
@@ -353,6 +380,17 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 				_seq = 0;
 				_lastStateTime = Time.unscaledTime;
 				MPMain.LogInfo($"[MassSync] mass owner -> {next}");
+				return;
+			}
+			if (kind == KIND_DOOR_CROSS) {
+				if (!MPSteamworks.IsHost) return;
+				ulong doorKey = reader.GetULong();
+				SiloDoorSync.Instance.HandleCross(senderId, doorKey, reader.GetFloat());
+				return;
+			}
+			if (kind == KIND_DOOR_CLOSE) {
+				if (senderId != MPSteamworks.Instance.HostSteamId) return;
+				SiloDoorSync.Instance.HandleClose(reader.GetULong());
 			}
 		} catch (Exception ex) {
 			MPMain.LogError($"[MassSync] packet: {ex}");
@@ -382,7 +420,11 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 		writer.Put(GetBuff(player, "massResist"));
 		writer.Put(GetBuff(player, "massSpeedMult"));
 		writer.Put(GetBuff(player, "massSlow"));
-		writer.Put(LocalOwnership ? PROGRESS_SEPARATE : (byte)0);
+		byte flags = 0;
+		if (LocalOwnership) flags |= PROGRESS_SEPARATE;
+		if (PhantomOwnership) flags |= PROGRESS_PHANTOM;
+		if (InChamber) flags |= PROGRESS_CHAMBER;
+		writer.Put(flags);
 		MPSteamworks.Instance.Broadcast(writer, SendType.Unreliable);
 	}
 
@@ -859,10 +901,22 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 	}
 
 	/// <summary>True if a fresh progress report says this player is on a shortcut in another coordinate frame.</summary>
-	private bool IsSeparate(IDType id) =>
+	internal bool IsSeparate(IDType id) =>
 		_progress.TryGetValue(id, out var report)
 		&& Time.unscaledTime - report.Time <= PROGRESS_STALE
 		&& report.Separate;
+
+	/// <summary>True if a fresh progress report says this player runs a locked-out phantom mass.</summary>
+	private bool IsPhantom(IDType id) =>
+		_progress.TryGetValue(id, out var report)
+		&& Time.unscaledTime - report.Time <= PROGRESS_STALE
+		&& report.Phantom;
+
+	/// <summary>True if a fresh progress report says this player is hidden inside a rest chamber.</summary>
+	private bool IsChamber(IDType id) =>
+		_progress.TryGetValue(id, out var report)
+		&& Time.unscaledTime - report.Time <= PROGRESS_STALE
+		&& report.Chamber;
 
 	/// <summary>Effective team value of a mass buff: sum over living players / (N / 2).</summary>
 	public float EffectiveBuff(string id, float localValue) {
@@ -1135,6 +1189,29 @@ public static class Patch_MassSync_SpeedZone {
 		} catch (Exception ex) {
 			MPMain.LogError($"[MassSync] speed zone: {ex}");
 			return true;
+		}
+	}
+}
+
+// A rest chamber hides the world (and the mass object) on this client, so the local player must hand the mass off.
+[HarmonyPatch(typeof(UT_ChamberLoader), nameof(UT_ChamberLoader.EnterChamber))]
+public static class Patch_MassSync_ChamberEnter {
+	private static void Postfix() {
+		try {
+			MassSync.InChamber = true;
+		} catch (Exception ex) {
+			MPMain.LogError($"[MassSync] chamber enter: {ex}");
+		}
+	}
+}
+
+[HarmonyPatch(typeof(UT_ChamberLoader), nameof(UT_ChamberLoader.LeaveChamber))]
+public static class Patch_MassSync_ChamberLeave {
+	private static void Postfix() {
+		try {
+			MassSync.InChamber = false;
+		} catch (Exception ex) {
+			MPMain.LogError($"[MassSync] chamber leave: {ex}");
 		}
 	}
 }

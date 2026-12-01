@@ -1,0 +1,235 @@
+using HarmonyLib;
+using Steamworks.Data;
+using System;
+using System.Collections.Generic;
+using UnityEngine;
+using WKMPMod.Core;
+using WKMPMod.Data;
+using WKMPMod.NetWork;
+using WKMPMod.RemotePlayers;
+using WKMPMod.Util;
+using static WKMPMod.Data.MPWriterPool;
+
+namespace WKMPMod.World;
+
+/// <summary>
+/// SiloDoor (hermetic door) co-op rule and the locked-out phantom mass.
+/// <para>
+/// The prefab has a "Close Trigger" (<see cref="UT_TriggerZone"/> -> animator "close:true") above the door and a
+/// "FailuretoAscendTrigger" below it (<see cref="UT_TriggerZone"/> -> <see cref="UT_GooController.SetSpeed"/> 3 +
+/// ACH_LOCKEDOUT). Vanilla closes the door when the first player passes; here a player's entry only reports the
+/// crossing to the host. The host closes the door once every living main-route player (not in a shortcut, not a
+/// ghost) has crossed, and broadcasts the close; each client then runs the original close animation.
+/// </para>
+/// <para>
+/// A player below the door when it closes enters the original failure trigger. That player switches to a local
+/// phantom mass (the original local <see cref="DEN_DeathFloor"/>, starting from the shared height), so the trap's
+/// <c>SetSpeed(3)</c> runs locally and never reaches the shared mass; it can kill only that player. The phantom
+/// ends on death or on a scene/level change (the door does not reopen).
+/// </para>
+/// </summary>
+public class SiloDoorSync : Singleton<SiloDoorSync>, ISyncModule {
+	private const string CLOSE_TRIGGER = "Close Trigger";
+	private const string FAILURE_TRIGGER = "FailuretoAscendTrigger";
+	private const float PASSED_MARGIN = 2f;
+
+	// local doors already reported to the host in this scene
+	private readonly HashSet<ulong> _reported = new();
+	// host: players that crossed each door
+	private readonly Dictionary<ulong, HashSet<IDType>> _passed = new();
+	// host: world height of each door, used to treat players already above it as passed (shortcut merge, teleport)
+	private readonly Dictionary<ulong, float> _doorY = new();
+	// doors closed in this run; kept across scene loads so a reloaded door closes on first touch too
+	private readonly HashSet<ulong> _closed = new();
+
+	private UT_TriggerZone? _phantomZone;
+
+	public string ModuleName => "SiloDoor";
+	public bool IsEnabled { get; set; } = true;
+
+	private SiloDoorSync() { }
+
+	#region[ISyncModule]
+
+	public void ReadyUpdate(float deltaTime) {
+		if (!MassSync.PhantomOwnership) return;
+		var player = ENT_Player.GetPlayer();
+		// the trap object is unloaded on a level change; the door never reopens, so the phantom only ends on death
+		bool gone = _phantomZone == null || _phantomZone.gameObject == null;
+		if (player == null || player.IsDead() || gone || MassSync.LocalOwnership) EndPhantom();
+	}
+
+	public void OnResetMap() {
+		_reported.Clear();
+		_passed.Clear();
+		_doorY.Clear();
+		EndPhantom();
+	}
+
+	public void OnLeave() {
+		_closed.Clear();
+		OnResetMap();
+	}
+
+	public void OnEnd() => OnLeave();
+
+	private void EndPhantom() {
+		_phantomZone = null;
+		if (!MassSync.PhantomOwnership) return;
+		MassSync.PhantomOwnership = false;
+		MPMain.LogInfo("[DoorSync] phantom mass ended");
+	}
+
+	#endregion
+
+	#region[Trigger]
+
+	/// <summary>Called by the UT_TriggerZone.OnTriggerEnter prefix. Returns true to run the vanilla trigger.</summary>
+	public static bool OnTriggerEnter(UT_TriggerZone zone, Collider other) {
+		try {
+			if (!MassSync.SharedMode) return true;
+			var player = ENT_Player.GetPlayer();
+			if (player == null) return true;
+			bool local = other != null && other.GetComponentInParent<ENT_Player>() == player;
+			// a shortcut is another coordinate frame: its doors keep the vanilla first-player rule
+			if (ShortcutMergeModule.ModeOn && ShortcutMergeModule.InSeparateFrame) return true;
+			if (zone.name == FAILURE_TRIGGER) {
+				// a remote player model must not speed up the local mass; the local mass owner handles its own
+				if (!local || player.IsDead()) return false;
+				Instance.BeginPhantom(zone);
+				return true; // run the original SetSpeed(3) on the local phantom mass
+			}
+			if (zone.name != CLOSE_TRIGGER) return true;
+			if (zone.transform.parent == null || zone.transform.parent.GetComponent<UT_GooDoorBreak>() == null) return true;
+			// a remote model or a ghost must not close this client's door
+			if (!local || player.IsDead()) return false;
+			Instance.ReportCrossing(zone);
+			return false; // the host decides when the last living player has crossed
+		} catch (Exception ex) {
+			MPMain.LogError($"[DoorSync] trigger: {ex}");
+			return true;
+		}
+	}
+
+	private void BeginPhantom(UT_TriggerZone zone) {
+		// a shortcut player already runs a local mass; its own trap stays local as in vanilla
+		if (MassSync.LocalOwnership) return;
+		_phantomZone = zone;
+		if (MassSync.PhantomOwnership) return;
+		MassSync.PhantomOwnership = true;
+		MPMain.LogInfo("[DoorSync] phantom mass started");
+	}
+
+	private void ReportCrossing(UT_TriggerZone zone) {
+		ulong key = MPUtil.Hash64(MPUtil.BuildFullPath(zone.transform));
+		if (key == 0) return;
+		if (_closed.Contains(key)) {
+			CloseLocal(key);
+			return;
+		}
+		if (!_reported.Add(key)) return;
+		if (MPSteamworks.IsHost) HandleCross(MPSteamworks.UserSteamId, key, zone.transform.position.y);
+		else SendCross(key, zone.transform.position.y);
+	}
+
+	private static void SendCross(ulong key, float doorY) {
+		var writer = GetWriter(MPSteamworks.UserSteamId, MPSteamworks.Instance.HostSteamId, PacketType.WorldStateSync);
+		writer.Put(MassSync.KIND_DOOR_CROSS);
+		writer.Put(key);
+		writer.Put(doorY);
+		MPSteamworks.Instance.SendToHost(writer, SendType.Reliable);
+	}
+
+	#endregion
+
+	#region[Packets]
+
+	/// <summary>Host: a player reports passing a door; closes it once every living main-route player has passed.</summary>
+	public void HandleCross(IDType playerId, ulong key, float reportedY) {
+		if (!MPSteamworks.IsHost || key == 0) return;
+		if (_closed.Contains(key)) {
+			// a player that joined or reloaded after the close missed the broadcast; tell them now
+			if (playerId != MPSteamworks.UserSteamId) SendClose(playerId, key);
+			return;
+		}
+		if (!_doorY.TryGetValue(key, out float doorY)) _doorY[key] = doorY = reportedY;
+		if (!_passed.TryGetValue(key, out var crossed)) _passed[key] = crossed = new HashSet<IDType>();
+		crossed.Add(playerId);
+		if (!AllLivingPassed(crossed, doorY)) return;
+		_closed.Add(key);
+		CloseLocal(key);
+		var writer = GetWriter(MPSteamworks.UserSteamId, MPProtocol.BroadcastId, PacketType.WorldStateSync);
+		writer.Put(MassSync.KIND_DOOR_CLOSE);
+		writer.Put(key);
+		MPSteamworks.Instance.Broadcast(writer, SendType.Reliable);
+		MPMain.LogInfo($"[DoorSync] door closed {key:x}");
+	}
+
+	/// <summary>Client: the host decided the door is closed; run the original close animation locally.</summary>
+	public void HandleClose(ulong key) {
+		if (MPSteamworks.IsHost || key == 0) return;
+		_closed.Add(key);
+		CloseLocal(key);
+	}
+
+	private static void SendClose(IDType target, ulong key) {
+		var writer = GetWriter(MPSteamworks.UserSteamId, target, PacketType.WorldStateSync);
+		writer.Put(MassSync.KIND_DOOR_CLOSE);
+		writer.Put(key);
+		MPSteamworks.Instance.SendToPeer(target, writer, SendType.Reliable);
+	}
+
+	private bool AllLivingPassed(HashSet<IDType> crossed, float doorY) {
+		var remote = RPManager.Instance.Players;
+		foreach (var id in MPSteamworks.Instance.MemberIDs) {
+			if (crossed.Contains(id)) continue;
+			if (IsDead(id)) continue;
+			if (id == MPSteamworks.UserSteamId) {
+				if (MassSync.LocalOwnership) continue;
+				var player = ENT_Player.GetPlayer();
+				if (player != null && player.transform.position.y > doorY + PASSED_MARGIN) continue;
+				return false;
+			}
+			if (MassSync.Instance.IsSeparate(id)) continue;
+			// no model yet (still loading): its position is unknown, so it must not block the door forever
+			if (!remote.TryGetValue(id, out var container) || container == null
+				|| !container.IsModelReady || container.PlayerObject == null) continue;
+			// a player already above the door passed it in another way (shortcut merge, teleport) and must not block
+			if (container.PlayerObject.transform.position.y > doorY + PASSED_MARGIN) continue;
+			return false;
+		}
+		return true;
+	}
+
+	private static bool IsDead(IDType id) {
+		if (id == MPSteamworks.UserSteamId) {
+			var player = ENT_Player.GetPlayer();
+			return player != null && player.IsDead();
+		}
+		return RPManager.Instance.Players.TryGetValue(id, out var container) && container != null && container.IsDead;
+	}
+
+	private static void CloseLocal(ulong key) {
+		foreach (var door in UnityEngine.Object.FindObjectsOfType<UT_GooDoorBreak>()) {
+			var trigger = door.transform.Find(CLOSE_TRIGGER);
+			if (trigger == null) continue;
+			if (MPUtil.Hash64(MPUtil.BuildFullPath(trigger)) != key) continue;
+			// the original close animation; its close-end event enables the failure trigger below
+			door.GetComponent<UT_SimpleAnimatorController>()?.SetAnimatorBool("close:true");
+		}
+	}
+
+	#endregion
+}
+
+[HarmonyPatch(typeof(UT_TriggerZone), "OnTriggerEnter")]
+public static class Patch_SiloDoor_Enter {
+	private static bool Prefix(UT_TriggerZone __instance, Collider other) {
+		try {
+			return SiloDoorSync.OnTriggerEnter(__instance, other);
+		} catch (Exception ex) {
+			MPMain.LogError($"[DoorSync] enter prefix: {ex}");
+			return true;
+		}
+	}
+}
