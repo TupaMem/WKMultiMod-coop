@@ -1,7 +1,9 @@
 ﻿using HarmonyLib;
 using Steamworks.Data;
 using System;
+using System.Collections;
 using System.Collections.Generic;
+using System.Reflection;
 using UnityEngine;
 using WKMPMod.Core;
 using WKMPMod.Data;
@@ -24,7 +26,8 @@ namespace WKMPMod.World;
 /// </para>
 /// <para>
 /// Clients mirror the received state into their own <see cref="DEN_DeathFloor"/> and do not simulate it locally.
-/// Local mass changes (scripted events) are blocked for now and will be forwarded to the host by the mass-events step.
+/// Scripted <see cref="UT_GooController"/> events are forwarded to the host; automatic trigger-zone events are applied
+/// once (the first player wins), and automatic raises wait until no living player is below the target height.
 /// A client that receives nothing for <see cref="CLIENT_TIMEOUT"/> seconds falls back to the vanilla local simulation
 /// (no host migration yet).
 /// </para>
@@ -41,9 +44,32 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 
 	private const byte KIND_STATE = 0;     // host -> clients
 	private const byte KIND_PROGRESS = 1;  // client -> host
+	private const byte KIND_EVENT = 2;     // client -> host
 
 	private const byte FLAG_ACTIVE = 1 << 0;
 	private const byte FLAG_STARTED = 1 << 1;
+
+	// Event origin: deliberate actions apply immediately and are never deduplicated; automatic trigger sources are
+	// applied once (the first player wins), and zone-entry raises additionally wait for the team.
+	private const byte SOURCE_DELIBERATE = 0;
+	private const byte SOURCE_ZONE = 1;
+	private const byte SOURCE_MASS_TRIGGER = 2;
+
+	private const byte EV_RESET = 0;
+	private const byte EV_SPEED = 1;
+	private const byte EV_ADJUST_SPEED = 2;
+	private const byte EV_SPEED_MULT = 3;
+	private const byte EV_SPEED_INCREASE_MULT = 4;
+	private const byte EV_RUBBERBAND = 5;
+	private const byte EV_ACTIVE = 6;
+	private const byte EV_SET_HEIGHT = 7;
+	private const byte EV_HEIGHT_RELATIVE = 8;
+	private const byte EV_HEIGHT_RELATIVE_IF_ABOVE = 9;
+	private const byte EV_MOVE_HEIGHT = 10;
+	private const byte EV_MOVE_HEIGHT_IF_ABOVE = 11;
+	private const byte EV_RAISE_OVER_TIME = 12;
+
+	private const float RAISE_MARGIN = 2f;
 
 	public readonly struct State {
 		public readonly float Y;
@@ -89,8 +115,23 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 	/// <summary>Shared mass mirrors/authority is in effect for the local player.</summary>
 	public static bool Active => SharedMode && !LocalOwnership;
 
+	/// <summary>A client currently mirrors host state (as opposed to the timeout fallback to local simulation).</summary>
+	public static bool Mirroring => Active && !MPSteamworks.IsHost && Instance._hasState;
+
 	/// <summary>True while DEN_DeathFloor.Update runs with team inputs patched in.</summary>
 	public static bool InMassUpdate { get; internal set; }
+
+	public static bool InZoneTrigger => _zoneDepth > 0;
+	public static bool InMassTrigger => _massTriggerDepth > 0;
+
+	private static int _zoneDepth;
+	private static int _massTriggerDepth;
+
+	public static void PushZoneTrigger() => _zoneDepth++;
+	public static void PopZoneTrigger() => _zoneDepth = Math.Max(0, _zoneDepth - 1);
+
+	public static void PushMassTrigger() => _massTriggerDepth++;
+	public static void PopMassTrigger() => _massTriggerDepth = Math.Max(0, _massTriggerDepth - 1);
 
 	public bool HasState => _hasState;
 	public LevelInfo? TeamLevel => _teamLevel;
@@ -109,11 +150,16 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 	private readonly TickTimer _flagTick = new TickTimer(1f, true);
 
 	private readonly Dictionary<IDType, Progress> _progress = new();
+	private readonly HashSet<ulong> _seenEvents = new();
+
+	// automatic raise waiting for the last living player below the target
+	private float? _pendingRaise;
 
 	// team metrics for the current host frame
 	private int _memberCount = 1;
 	private float _teamTravelMax;
 	private float _teamTravelAvg;
+	private float _teamMinY = float.PositiveInfinity;
 	private float _midY;
 	private Vector3 _midPos;
 	private LevelInfo? _teamLevel;
@@ -156,12 +202,16 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 	}
 
 	public void OnResetMap() {
-		ClearState();
+		// The shared mass survives the host's own level loads: keep _state/_hasState and only drop transient data.
 		_progress.Clear();
+		_seenEvents.Clear();
+		_pendingRaise = null;
+		_teamLevel = null;
 	}
 
 	public void OnLeave() {
 		OnResetMap();
+		ClearState();
 		_seq = 0;
 		LocalOwnership = false;
 	}
@@ -205,6 +255,16 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 					Slow = reader.GetFloat(),
 					Time = Time.unscaledTime,
 				};
+				return;
+			}
+			if (kind == KIND_EVENT) {
+				if (!MPSteamworks.IsHost || senderId == MPSteamworks.UserSteamId) return;
+				ulong key = reader.GetULong();
+				byte source = reader.GetByte();
+				byte ev = reader.GetByte();
+				float value = reader.GetFloat();
+				if (source != SOURCE_DELIBERATE && !TryMarkSeen(key)) return;
+				ApplyEvent(source, ev, value);
 			}
 		} catch (Exception ex) {
 			MPMain.LogError($"[MassSync] packet: {ex}");
@@ -247,6 +307,258 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 
 	#endregion
 
+	#region[Mass events]
+
+	/// <summary>
+	/// Called by the UT_GooController patch. Returns true to let the vanilla method run, false to block it.
+	/// A client always forwards the event to the host (its own mass is a mirror); the host applies scripted events
+	/// locally and deduplicates automatic sources. Automatic height raises are applied through the waiting rule.
+	/// </summary>
+	public bool BeforeControllerEvent(UT_GooController controller, MethodBase method, object[] args) {
+		if (!Active) return true;
+		byte source = InZoneTrigger ? SOURCE_ZONE : (InMassTrigger ? SOURCE_MASS_TRIGGER : SOURCE_DELIBERATE);
+		string name = method.Name;
+
+		byte ev;
+		float value;
+		ulong key;
+		bool height = false;
+
+		switch (name) {
+			case nameof(UT_GooController.ResetAffectors):
+				ev = EV_RESET; value = 0f; key = EventKey(controller, name);
+				break;
+			case nameof(UT_GooController.SetSpeed):
+				ev = EV_SPEED; value = (float)args[0]; key = EventKey(controller, name, value);
+				break;
+			case nameof(UT_GooController.AdjustSpeed):
+				ev = EV_ADJUST_SPEED; value = (float)args[0]; key = EventKey(controller, name, value);
+				break;
+			case nameof(UT_GooController.SetSpeedMult):
+				ev = EV_SPEED_MULT; value = (float)args[0]; key = EventKey(controller, name, value);
+				break;
+			case nameof(UT_GooController.SetSpeedIncreaseMultiplier):
+				ev = EV_SPEED_INCREASE_MULT; value = (float)args[0]; key = EventKey(controller, name, value);
+				break;
+			case nameof(UT_GooController.SetRubberbandActive):
+				ev = EV_RUBBERBAND; value = (bool)args[0] ? 1f : 0f; key = EventKey(controller, name, value);
+				break;
+			case nameof(UT_GooController.SetActive):
+				ev = EV_ACTIVE; value = (bool)args[0] ? 1f : 0f; key = EventKey(controller, name, value);
+				break;
+			case nameof(UT_GooController.SetHeight):
+				ev = EV_SET_HEIGHT; value = (float)args[0]; key = EventKey(controller, name, value); height = true;
+				break;
+			case nameof(UT_GooController.SetHeightRelativeToController):
+				ev = EV_HEIGHT_RELATIVE;
+				value = controller.transform.position.y + (float)args[0];
+				key = EventKey(controller, name, (float)args[0]);
+				height = true;
+				break;
+			case nameof(UT_GooController.SetHeightRelativeToControllerIfAbove):
+				ev = EV_HEIGHT_RELATIVE_IF_ABOVE;
+				value = controller.transform.position.y + (float)args[0];
+				key = EventKey(controller, name, (float)args[0]);
+				height = true;
+				break;
+			case nameof(UT_GooController.MoveToTransformHeight): {
+				ev = EV_MOVE_HEIGHT;
+				var target = args[0] as Transform;
+				value = target != null ? target.position.y : controller.transform.position.y;
+				key = EventKey(controller, name) ^ MPUtil.Hash64(MPUtil.BuildFullPath(target));
+				height = true;
+				break;
+			}
+			case nameof(UT_GooController.SlowMoveToTransformHeightIfAbove):
+				ev = EV_MOVE_HEIGHT_IF_ABOVE;
+				value = controller.transform.position.y;
+				key = EventKey(controller, name);
+				height = true;
+				break;
+			case nameof(UT_GooController.RaiseOverTime):
+				ev = EV_RAISE_OVER_TIME;
+				value = (float)args[0] * controller.raiseOverTimeMultiplier;
+				key = EventKey(controller, name, (float)args[0]);
+				height = true;
+				break;
+			default:
+				return true;
+		}
+
+		if (MPSteamworks.IsHost) {
+			if (source == SOURCE_DELIBERATE) {
+				// a deliberate height change (or a reset) supersedes any scripted raise that is still waiting
+				if (height || ev == EV_RESET) _pendingRaise = null;
+				return true;
+			}
+			if (!TryMarkSeen(key)) return false;
+			// All automatic events go through the same path for host and clients, so a reset also cancels a
+			// waiting raise and the "once" rule is enforced in one place.
+			ApplyEvent(source, ev, value);
+			return false;
+		}
+
+		// a client that timed out is back on the vanilla local simulation; let its own scripted events run
+		if (!Mirroring) return true;
+		SendEvent(key, source, ev, value);
+		return false;
+	}
+
+	private void SendEvent(ulong key, byte source, byte ev, float value) {
+		var writer = GetWriter(MPSteamworks.UserSteamId, MPSteamworks.Instance.HostSteamId, PacketType.WorldStateSync);
+		writer.Put(KIND_EVENT);
+		writer.Put(key);
+		writer.Put(source);
+		writer.Put(ev);
+		writer.Put(value);
+		MPSteamworks.Instance.SendToHost(writer, SendType.Reliable);
+	}
+
+	/// <summary>Applies an event from another player (or from a local automatic trigger).</summary>
+	public void ApplyEvent(byte source, byte ev, float value) {
+		try {
+			var floor = DEN_DeathFloor.instance;
+			if (floor == null) return;
+			if (ev == EV_RESET) {
+				_pendingRaise = null;
+				floor.StopAllCoroutines();
+				return;
+			}
+			if (ev >= EV_SET_HEIGHT && ev <= EV_MOVE_HEIGHT_IF_ABOVE) {
+				ApplyHeight(ev, value, source == SOURCE_ZONE);
+				return;
+			}
+			if (ev == EV_RAISE_OVER_TIME) {
+				StartRaise(floor, value);
+				return;
+			}
+			switch (ev) {
+				case EV_SPEED:
+					floor.speed = value;
+					break;
+				case EV_ADJUST_SPEED:
+					floor.speed = Mathf.Max(0f, floor.speed + value);
+					break;
+				case EV_SPEED_MULT:
+					SpeedMultRef(floor) = value;
+					break;
+				case EV_SPEED_INCREASE_MULT:
+					SpeedIncreaseRateMultiplierRef(floor) = value;
+					break;
+				case EV_RUBBERBAND:
+					RubberbandActiveRef(floor) = value != 0f;
+					break;
+				case EV_ACTIVE:
+					ActiveRef(floor) = value != 0f;
+					break;
+			}
+		} catch (Exception ex) {
+			MPMain.LogError($"[MassSync] event {ev}: {ex}");
+		}
+	}
+
+	private void ApplyHeight(byte ev, float target, bool fromZone) {
+		var floor = DEN_DeathFloor.instance;
+		if (floor == null) return;
+		float y = floor.transform.position.y;
+
+		if (ev == EV_HEIGHT_RELATIVE_IF_ABOVE || ev == EV_MOVE_HEIGHT_IF_ABOVE) {
+			if (y <= target) return;
+			// automatic zone lowering is instant; deliberate actions keep the vanilla slow move
+			if (fromZone || ev == EV_HEIGHT_RELATIVE_IF_ABOVE) SetFloorY(floor, target);
+			else StartMove(floor, target);
+			return;
+		}
+
+		// deliberate actions keep vanilla semantics: SetHeight is instant, MoveToHeight is a fast lerp
+		if (!fromZone) {
+			_pendingRaise = null;
+			if (ev == EV_MOVE_HEIGHT) StartMove(floor, target);
+			else if (ev == EV_SET_HEIGHT) floor.SetHeight(target);
+			else SetFloorY(floor, target);
+			return;
+		}
+
+		if (target <= y + 0.01f) {
+			_pendingRaise = null;
+			SetFloorY(floor, target);
+			return;
+		}
+		// wait for the last living player below the target, then raise fast
+		_pendingRaise = target;
+	}
+
+	/// <summary>Raises the mass after a delayed zone event once every living player is above the target.</summary>
+	private void UpdatePendingRaise(DEN_DeathFloor floor) {
+		if (_pendingRaise is not float target) return;
+		float y = floor.transform.position.y;
+		if (y >= target - 0.01f || _teamMinY >= target - RAISE_MARGIN) {
+			_pendingRaise = null;
+			if (y < target) StartMove(floor, target);
+		}
+	}
+
+	private static void SetFloorY(DEN_DeathFloor floor, float y) {
+		var p = floor.transform.position;
+		p.y = y;
+		floor.transform.position = p;
+	}
+
+	private static void StartMove(DEN_DeathFloor floor, float y) {
+		if (MoveSequence?.Invoke(floor, new object[] { y }) is IEnumerator routine) floor.StartCoroutine(routine);
+	}
+
+	private static void StartRaise(DEN_DeathFloor floor, float amount) {
+		if (RaiseRoutine?.Invoke(floor, new object[] { amount }) is IEnumerator routine) floor.StartCoroutine(routine);
+	}
+
+	private bool TryMarkSeen(ulong key) => key == 0 || _seenEvents.Add(key);
+
+	private static ulong EventKey(UT_GooController controller, string method, float a = 0f, float b = 0f) {
+		ulong h = MPUtil.Hash64(MPUtil.BuildFullPath(controller.transform));
+		h ^= MPUtil.Hash64(method);
+		h = Mix(h, a);
+		h = Mix(h, b);
+		return h;
+	}
+
+	private static ulong Mix(ulong h, float value) {
+		return (h ^ (uint)BitConverter.SingleToInt32Bits(value)) * 1099511628211UL;
+	}
+
+	#endregion
+
+	#region[Speed zones]
+
+	/// <summary>
+	/// Replaces the vanilla per-player speed zone check on the host: the zone affects the shared mass only when
+	/// enough living players are inside (half of 2, 2/3 of 3, 3/4 of 4+), rounded up.
+	/// </summary>
+	public void ApplySpeedZone(UT_GooSpeedZone zone) {
+		var floor = DEN_DeathFloor.instance;
+		if (floor == null) return;
+		if (zone.onlyAffectSpeedWhenGooIsInZone && floor.transform.position.y <= zone.GetLowestPointInZone()) return;
+		var bounds = new Bounds(Vector3.zero, zone.size);
+		int alive = 0;
+		int inside = 0;
+		var local = ENT_Player.GetPlayer();
+		if (local != null && !local.IsDead()) {
+			alive++;
+			if (bounds.Contains(zone.transform.InverseTransformPoint(local.transform.position))) inside++;
+		}
+		foreach (var container in RPManager.Instance.Players.Values) {
+			if (container == null || container.IsDead || container.PlayerObject == null) continue;
+			alive++;
+			if (bounds.Contains(zone.transform.InverseTransformPoint(container.PlayerObject.transform.position))) inside++;
+		}
+		if (alive == 0) return;
+		float fraction = alive <= 2 ? 0.5f : (alive == 3 ? 2f / 3f : 0.75f);
+		if (inside < Mathf.CeilToInt(alive * fraction)) return;
+		floor.SetUpdateSpeedMultiplier(zone.speedMultiplier);
+	}
+
+	#endregion
+
 	#region[Host simulation]
 
 	/// <summary>Snapshot of the host floor around one Update, used by the patch.</summary>
@@ -263,7 +575,8 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 		var frame = new HostFrame { Speed0 = floor.speed };
 		try {
 			// a save load hides the mass at y=-50 before calling LoadDataFromSave; keep the shared state instead
-			if (_hasState && floor.transform.position.y < -40f) {
+			// (scripted hides use -600/-5000/-100000 and must stay)
+			if (_hasState && floor.transform.position.y > -60f && floor.transform.position.y < -40f) {
 				var p = floor.transform.position;
 				p.y = _state.Y;
 				floor.transform.position = p;
@@ -274,6 +587,7 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 			// GetPlayerTravelDistance() returns the fastest living player; shift the growth threshold so that the
 			// speed growth check compares it against the team average instead of the leader
 			floor.playerEaseHeight = Mathf.Max(0f, frame.Ease + (_teamTravelMax - _teamTravelAvg));
+			UpdatePendingRaise(floor);
 			InMassUpdate = true;
 			frame.Valid = true;
 		} catch (Exception ex) {
@@ -384,6 +698,8 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 			}
 			count++;
 		}
+
+		_teamMinY = count == 0 ? float.PositiveInfinity : minY;
 
 		if (count == 0) {
 			// everybody is a ghost; keep the mass where it is
@@ -517,6 +833,13 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 		AccessTools.FieldRefAccess<DEN_DeathFloor, bool>("rubberbandActive");
 	private static readonly AccessTools.FieldRef<DEN_DeathFloor, float> PlayerDistanceRef =
 		AccessTools.FieldRefAccess<DEN_DeathFloor, float>("playerDistance");
+	private static readonly AccessTools.FieldRef<DEN_DeathFloor, float> SpeedIncreaseRateMultiplierRef =
+		AccessTools.FieldRefAccess<DEN_DeathFloor, float>("speedIncreaseRateMultiplier");
+
+	private static readonly MethodInfo? MoveSequence =
+		AccessTools.Method(typeof(DEN_DeathFloor), "MoveToHeightSequence");
+	private static readonly MethodInfo? RaiseRoutine =
+		AccessTools.Method(typeof(DEN_DeathFloor), "RaiseOverTimeRoutine");
 
 	#endregion
 }
@@ -613,7 +936,8 @@ public static class Patch_MassSync_LoadDataFromSave {
 	}
 }
 
-// A client's local mass changes are dropped in shared mode; they will be forwarded to the host by the mass-events step.
+// A client's local mass changes are dropped while it mirrors the host; scripted events are forwarded by the
+// UT_GooController patch instead. Direct calls run again once the client falls back to local simulation.
 [HarmonyPatch]
 public static class Patch_MassSync_ClientMutators {
 	private static IEnumerable<System.Reflection.MethodBase> TargetMethods() {
@@ -630,7 +954,82 @@ public static class Patch_MassSync_ClientMutators {
 		yield return AccessTools.Method(typeof(DEN_DeathFloor), nameof(DEN_DeathFloor.SetUpdateSpeedMultiplier));
 	}
 
-	private static bool Prefix() => !(MassSync.Active && !MPSteamworks.IsHost);
+	private static bool Prefix() => !MassSync.Mirroring;
+}
+
+[HarmonyPatch]
+public static class Patch_MassSync_GooController {
+	private static IEnumerable<MethodBase> TargetMethods() {
+		var type = typeof(UT_GooController);
+		yield return AccessTools.Method(type, nameof(UT_GooController.ResetAffectors));
+		yield return AccessTools.Method(type, nameof(UT_GooController.SetSpeed), new[] { typeof(float) });
+		yield return AccessTools.Method(type, nameof(UT_GooController.AdjustSpeed));
+		yield return AccessTools.Method(type, nameof(UT_GooController.SetSpeedMult));
+		yield return AccessTools.Method(type, nameof(UT_GooController.SetSpeedIncreaseMultiplier));
+		yield return AccessTools.Method(type, nameof(UT_GooController.SetRubberbandActive));
+		yield return AccessTools.Method(type, nameof(UT_GooController.SetActive));
+		yield return AccessTools.Method(type, nameof(UT_GooController.SetHeight), new[] { typeof(float) });
+		yield return AccessTools.Method(type, nameof(UT_GooController.SetHeightRelativeToController));
+		yield return AccessTools.Method(type, nameof(UT_GooController.SetHeightRelativeToControllerIfAbove));
+		yield return AccessTools.Method(type, nameof(UT_GooController.MoveToTransformHeight));
+		yield return AccessTools.Method(type, nameof(UT_GooController.SlowMoveToTransformHeightIfAbove));
+		yield return AccessTools.Method(type, nameof(UT_GooController.RaiseOverTime));
+	}
+
+	private static bool Prefix(UT_GooController __instance, MethodBase __originalMethod, object[] __args) {
+		try {
+			return MassSync.Instance.BeforeControllerEvent(__instance, __originalMethod, __args);
+		} catch (Exception ex) {
+			MPMain.LogError($"[MassSync] event prefix: {ex}");
+			return true;
+		}
+	}
+}
+
+// Automatic trigger-zone events are deduplicated and their height raises wait for the team.
+[HarmonyPatch(typeof(UT_TriggerZone), "OnTriggerEnter")]
+public static class Patch_MassSync_ZoneEnter {
+	private static void Prefix() => MassSync.PushZoneTrigger();
+	private static Exception? Finalizer(Exception? __exception) {
+		MassSync.PopZoneTrigger();
+		return __exception;
+	}
+}
+
+[HarmonyPatch(typeof(UT_TriggerZone), "OnTriggerExit")]
+public static class Patch_MassSync_ZoneExit {
+	private static void Prefix() => MassSync.PushZoneTrigger();
+	private static Exception? Finalizer(Exception? __exception) {
+		MassSync.PopZoneTrigger();
+		return __exception;
+	}
+}
+
+// Mass-position triggers fire on every machine from the shared height; mark only the automatic per-frame Check,
+// so a button that invokes Check() itself stays a deliberate action and can be pressed repeatedly.
+[HarmonyPatch(typeof(UT_GooTrigger), "Update")]
+public static class Patch_MassSync_GooTrigger {
+	private static void Prefix() => MassSync.PushMassTrigger();
+	private static Exception? Finalizer(Exception? __exception) {
+		MassSync.PopMassTrigger();
+		return __exception;
+	}
+}
+
+// Vanilla speed zones are per-player; in shared mode the host applies them for the team.
+[HarmonyPatch(typeof(UT_GooSpeedZone), "Update")]
+public static class Patch_MassSync_SpeedZone {
+	private static bool Prefix(UT_GooSpeedZone __instance) {
+		try {
+			if (!MassSync.Active) return true;
+			if (!MPSteamworks.IsHost) return !MassSync.Mirroring;
+			MassSync.Instance.ApplySpeedZone(__instance);
+			return false;
+		} catch (Exception ex) {
+			MPMain.LogError($"[MassSync] speed zone: {ex}");
+			return true;
+		}
+	}
 }
 
 #endregion
