@@ -1,0 +1,308 @@
+﻿using HarmonyLib;
+using System;
+using System.Collections.Generic;
+using TMPro;
+using UnityEngine;
+using UnityEngine.UI;
+using WKMPMod.Core;
+
+namespace WKMPMod.World;
+
+/// <summary>
+/// Revive list for co-op ghosts.
+/// <para>
+/// A rest room computer (campaign) gets a "REVIVAL" desktop folder; endless/chimney stations additionally get a
+/// button in the perk page. Opening the folder lists every ghost; clicking one asks for confirmation and charges
+/// <see cref="GhostSync.Price"/> roaches. Computers that only show notes do not get the folder.
+/// </para>
+/// </summary>
+public static class ReviveUI {
+	private const string FOLDER_PREFIX = "MPGHOSTS:";
+	private const string GHOST_PREFIX = "MPGHOST:";
+	private const string FOLDER_NAME = "REVIVAL";
+
+	private static OS_Folder? _openFolder;
+
+	/// <summary>Adds the revive folder to a rest room / station desktop.</summary>
+	public static void Initialize(OS_Filesystem fs) {
+		try {
+			if (fs?.desktop == null || fs.desktop.subFiles == null) return;
+
+			bool savePage = false;
+			bool perkPage = false;
+			OS_Filesystem.FileInfo? anchor = null;
+			foreach (var file in fs.desktop.subFiles) {
+				if (file?.data != null && file.data.StartsWith(FOLDER_PREFIX)) return;
+				var asset = file?.windowAsset;
+				if (asset == null) continue;
+				if (asset.GetComponentInChildren<App_SavePage>(true) != null) {
+					savePage = true;
+					anchor ??= file;
+				}
+				if (asset.GetComponentInChildren<App_PerkPage>(true) != null) {
+					perkPage = true;
+					anchor ??= file;
+				}
+			}
+			if (!savePage && !perkPage) return;
+
+			var icon = fs.GetIcon("folder");
+			var info = new OS_Filesystem.FileInfo {
+				type = OS_Filesystem.FileInfo.fileType.folder,
+				name = FOLDER_NAME,
+				data = FOLDER_PREFIX + (savePage ? "save" : "perk"),
+				useCustomFiletype = true,
+				position = FolderIconPosition(fs, anchor),
+				icon = icon.icon,
+				openIcon = icon.openIcon,
+			};
+			info.children = BuildFiles();
+			fs.CreateFile(info, fs.desktop);
+			MPMain.LogInfo($"[GhostSync] revive folder added to {fs.desktop.name}");
+		} catch (Exception ex) {
+			MPMain.LogError($"[GhostSync] revive folder init: {ex}");
+		}
+	}
+
+	/// <summary>One icon cell below the save/perk app icon, kept inside the desktop panel.</summary>
+	private static Vector2 FolderIconPosition(OS_Filesystem fs, OS_Filesystem.FileInfo? anchor) {
+		Vector2 pos = anchor != null ? anchor.position : new Vector2(20f, -40f);
+		Vector2 step = new Vector2(0f, -110f);
+		var sorter = fs.desktop.gridSorter;
+		if (sorter != null) {
+			float cell = sorter.cellSize.y + sorter.spacing.y;
+			if (cell > 30f && cell < 400f) step = new Vector2(0f, -cell);
+		}
+		pos += step;
+
+		var contents = fs.desktop.contents != null ? fs.desktop.contents.GetComponent<RectTransform>() : null;
+		if (contents != null && contents.rect.width > 1f && contents.rect.height > 1f) {
+			float halfW = contents.rect.width * 0.5f - 40f;
+			float halfH = contents.rect.height * 0.5f - 40f;
+			if (halfW > 0f) pos.x = Mathf.Clamp(pos.x, -halfW, halfW);
+			if (halfH > 0f) pos.y = Mathf.Clamp(pos.y, -halfH, halfH);
+		}
+		return pos;
+	}
+
+	/// <summary>Rebuilds the folder contents for the current ghost set.</summary>
+	public static void RefreshFolder(OS_Folder folder) {
+		try {
+			if (folder == null) return;
+			_openFolder = folder;
+			if (folder.subFiles != null) {
+				foreach (var file in folder.subFiles) {
+					if (file?.fileObject != null) UnityEngine.Object.Destroy(file.fileObject.gameObject);
+				}
+				folder.subFiles.Clear();
+			}
+			var files = BuildFiles();
+			if (folder.file != null) folder.file.fileInfo.children = files;
+			folder.CreateFiles(files);
+			folder.UpdateInfoText();
+		} catch (Exception ex) {
+			MPMain.LogError($"[GhostSync] revive folder refresh: {ex}");
+		}
+	}
+
+	/// <summary>Called when the ghost set changes; refreshes the list if it is on screen.</summary>
+	public static void Refresh() {
+		try {
+			var folder = _openFolder;
+			if (folder == null || folder.gameObject == null || !folder.gameObject.activeInHierarchy) return;
+			RefreshFolder(folder);
+		} catch (Exception ex) {
+			MPMain.LogError($"[GhostSync] revive refresh: {ex}");
+		}
+	}
+
+	/// <summary>Opens the revive folder of the current computer (perk page button).</summary>
+	public static void OpenFolder() {
+		try {
+			var fs = OS_Manager.activeComputer != null ? OS_Manager.activeComputer.GetFilesystem() : null;
+			if (fs?.desktop?.subFiles == null) return;
+			foreach (var file in fs.desktop.subFiles) {
+				if (file?.data == null || !file.data.StartsWith(FOLDER_PREFIX)) continue;
+				file.fileObject?.OpenFile();
+				return;
+			}
+		} catch (Exception ex) {
+			MPMain.LogError($"[GhostSync] open revive folder: {ex}");
+		}
+	}
+
+	/// <summary>Adds the revive button to endless / chimney perk pages.</summary>
+	public static void AddPerkButton(App_PerkPage page) {
+		try {
+			if (page == null || page.purchaseButton == null) return;
+			if (page.GetComponent<RevivePerkButton>() != null) return;
+			var fs = OS_Manager.activeComputer != null ? OS_Manager.activeComputer.GetFilesystem() : null;
+			if (fs?.desktop?.subFiles == null) return;
+			var folder = fs.desktop.subFiles.Find(f => f?.data != null && f.data.StartsWith(FOLDER_PREFIX));
+			if (folder?.data == null || !folder.data.EndsWith(":perk")) return;
+
+			var src = page.purchaseButton.gameObject;
+			var go = UnityEngine.Object.Instantiate(src, src.transform.parent);
+			go.name = "MP_ReviveButton";
+			var rt = go.GetComponent<RectTransform>();
+			var srcRt = src.GetComponent<RectTransform>();
+			if (rt != null && srcRt != null) {
+				rt.anchoredPosition = srcRt.anchoredPosition + new Vector2(0f, -55f);
+			}
+
+			var old = go.GetComponent<Button>();
+			if (old != null) UnityEngine.Object.DestroyImmediate(old);
+			var button = go.AddComponent<Button>();
+			var image = go.GetComponent<Image>();
+			if (image != null) button.targetGraphic = image;
+
+			var label = go.GetComponentInChildren<TMP_Text>(true);
+			if (label != null) {
+				label.text = "REVIVE";
+				label.color = Color.white;
+			}
+
+			var component = page.gameObject.AddComponent<RevivePerkButton>();
+			component.Setup(go);
+			button.onClick.AddListener(component.Open);
+			MPMain.LogInfo("[GhostSync] revive button added to the perk page");
+		} catch (Exception ex) {
+			MPMain.LogError($"[GhostSync] revive button: {ex}");
+		}
+	}
+
+	private static List<OS_Filesystem.FileInfo> BuildFiles() {
+		var files = new List<OS_Filesystem.FileInfo>();
+		foreach (var id in GhostSync.GhostIds) {
+			files.Add(new OS_Filesystem.FileInfo {
+				type = OS_Filesystem.FileInfo.fileType.data,
+				name = GhostSync.NameOf(id),
+				data = GHOST_PREFIX + id,
+				useCustomFiletype = false,
+				position = new Vector2(0f, -30f * files.Count),
+			});
+		}
+		return files;
+	}
+
+	/// <summary>Intercepts a click on a ghost entry. Returns true when the file was handled.</summary>
+	public static bool HandleClick(OS_File file) {
+		var info = file?.fileInfo;
+		if (info?.data == null || !info.data.StartsWith(GHOST_PREFIX)) return false;
+		if (!ulong.TryParse(info.data.Substring(GHOST_PREFIX.Length), out ulong id)) return false;
+
+		var os = OS_Manager.activeComputer;
+		if (os == null) return true;
+		if (!GhostSync.ReviveAvailable) {
+			Show(os, "Revival is not available in this mode.");
+			return true;
+		}
+		int price = GhostSync.Price;
+		if (CL_GameManager.GetRoaches() < price) {
+			Show(os, $"Not enough roaches. Revival costs {price}.");
+			return true;
+		}
+		var packet = new Message_Manager.Message_Packet {
+			type = "default",
+			message = $"Revive {GhostSync.NameOf(id)} for {price} roaches?",
+			closeText = "Revive",
+			aText = "Cancel",
+			closeFunction = () => GhostSync.RequestRevive(id),
+			screenPos = Vector2.zero,
+		};
+		os.messageManager.CreateMessage(packet);
+		return true;
+	}
+
+	private static void Show(OS_Manager os, string message) {
+		var packet = new Message_Manager.Message_Packet {
+			type = "default",
+			message = message,
+			closeText = "OK",
+			screenPos = Vector2.zero,
+		};
+		os.messageManager.CreateMessage(packet);
+	}
+}
+
+/// <summary>Keeps the perk page revive button in sync with the ghost set.</summary>
+public class RevivePerkButton : MonoBehaviour {
+	private GameObject? _buttonGo;
+	private Button? _button;
+	private TMP_Text? _label;
+
+	public void Setup(GameObject buttonGo) {
+		_buttonGo = buttonGo;
+		_button = buttonGo.GetComponent<Button>();
+		_label = buttonGo.GetComponentInChildren<TMP_Text>(true);
+	}
+
+	private void Update() {
+		try {
+			bool show = GhostSync.GhostCount > 0;
+			if (_buttonGo != null && _buttonGo.activeSelf != show) _buttonGo.SetActive(show);
+			if (!show) return;
+			if (_label != null) _label.text = $"REVIVE ({GhostSync.Price})";
+			if (_button != null) {
+				_button.interactable = GhostSync.ReviveAvailable && CL_GameManager.GetRoaches() >= GhostSync.Price;
+			}
+		} catch (Exception ex) {
+			MPMain.LogError($"[GhostSync] revive button update: {ex}");
+		}
+	}
+
+	public void Open() {
+		try {
+			ReviveUI.OpenFolder();
+		} catch (Exception ex) {
+			MPMain.LogError($"[GhostSync] revive button: {ex}");
+		}
+	}
+}
+
+[HarmonyPatch(typeof(OS_Filesystem), nameof(OS_Filesystem.Initialize))]
+public static class Patch_ReviveUI_FilesystemInit {
+	private static void Postfix(OS_Filesystem __instance) {
+		try {
+			ReviveUI.Initialize(__instance);
+		} catch (Exception ex) {
+			MPMain.LogError($"[GhostSync] filesystem init: {ex}");
+		}
+	}
+}
+
+[HarmonyPatch(typeof(OS_File), nameof(OS_File.OpenFile))]
+public static class Patch_ReviveUI_OpenFile {
+	private static bool Prefix(OS_File __instance) {
+		try {
+			if (ReviveUI.HandleClick(__instance)) return false;
+		} catch (Exception ex) {
+			MPMain.LogError($"[GhostSync] revive click: {ex}");
+		}
+		return true;
+	}
+
+	private static void Postfix(OS_File __instance) {
+		try {
+			if (__instance?.fileInfo?.data == null) return;
+			if (!__instance.fileInfo.data.StartsWith("MPGHOSTS:")) return;
+			var folder = __instance.fileInfo.targetWindow != null
+				? __instance.fileInfo.targetWindow.GetComponent<OS_Folder>()
+				: null;
+			if (folder != null) ReviveUI.RefreshFolder(folder);
+		} catch (Exception ex) {
+			MPMain.LogError($"[GhostSync] revive folder open: {ex}");
+		}
+	}
+}
+
+[HarmonyPatch(typeof(App_PerkPage), "Start")]
+public static class Patch_ReviveUI_PerkPage {
+	private static void Postfix(App_PerkPage __instance) {
+		try {
+			ReviveUI.AddPerkButton(__instance);
+		} catch (Exception ex) {
+			MPMain.LogError($"[GhostSync] perk page: {ex}");
+		}
+	}
+}

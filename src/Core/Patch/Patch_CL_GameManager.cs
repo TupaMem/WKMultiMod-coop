@@ -6,6 +6,7 @@ using System.Text;
 using WKMPMod.Core;
 using WKMPMod.Data;
 using WKMPMod.Util;
+using WKMPMod.World;
 using static Damageable;
 
 namespace WKMPMod.Patch;
@@ -34,10 +35,10 @@ public class Patch_CL_GameManager {
 		EventBusGame.NotifyPlayerWin();
 	}
 
-	// 死亡信息总线调用
+	// 死亡信息总线调用; 返回 false 时玩家以幽灵状态留在本局, 跳过原版死亡/结束流程
 	[HarmonyPatch(nameof(CL_GameManager.Die))]
 	[HarmonyPrefix]
-	public static void Die(string type) {
+	public static bool Die(string type) {
 		try {
 			// 死亡切换发生前通知总线
 			if (MPCore.IsInLobby && !CL_GameManager.gMan.IsReviving()) {
@@ -48,6 +49,13 @@ public class Patch_CL_GameManager {
 		} catch (Exception ex) {
 			MPMain.LogError($"[{ex.GetType().Name}] {ex.Message}\n{ex.StackTrace}");
 		}
+		try {
+			var local = ENT_Player.GetPlayer();
+			if (local != null && !GhostSync.Instance.HandleLocalDeath(type, local)) return false;
+		} catch (Exception ex) {
+			MPMain.LogError($"[GhostSync] death decision: {ex}");
+		}
+		return true;
 	}
 
 	public static void RestartHeightOffset() {

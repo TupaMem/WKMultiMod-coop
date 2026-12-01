@@ -1,0 +1,630 @@
+﻿using HarmonyLib;
+using Steamworks;
+using Steamworks.Data;
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Linq;
+using UnityEngine;
+using WKMPMod.Core;
+using WKMPMod.Data;
+using WKMPMod.NetWork;
+using WKMPMod.Patch;
+using WKMPMod.RemotePlayers;
+using WKMPMod.Util;
+using static WKMPMod.Data.MPWriterPool;
+using static WKMPMod.UI.UI_Manager;
+
+namespace WKMPMod.World;
+
+/// <summary>
+/// Co-op death, ghosts, revival and the all-dead end.
+/// <para>
+/// The host owns the ghost set and the team death counter. Every death is reported to the host: a ghost death is
+/// added to the set, a disk-save death is removed from it (that player comes back through the vanilla revive
+/// sequence). A ghost gets a free camera that follows living players; a living player can revive a ghost at a rest
+/// room station for <c>10 x team deaths</c> roaches (capped at 99). The revived player is loaded from the save
+/// captured at death with the original disk wipe rules, without reloading the world.
+/// </para>
+/// <para>
+/// Iron Knuckle always produces ghosts and forbids revival. A disk save is used only when its respawn point is not
+/// below the shared mass (otherwise the player would spawn inside the mass and die again).
+/// </para>
+/// </summary>
+public class GhostSync : Singleton<GhostSync>, ISyncModule {
+	#region[Data]
+
+	// Packet kinds on the WorldStateSync channel. 0..5 are used by MassSync.
+	public const byte KIND_DEATH = 6;      // player -> host: bool isGhost
+	public const byte KIND_STATE = 7;      // host -> everyone: ushort deaths, byte flags, byte count, ids
+	public const byte KIND_REVIVE_REQ = 8; // client -> host: ulong target, bool hasPos, pos, float yaw
+	public const byte KIND_REVIVE = 9;     // host -> everyone: ulong target, ulong requester, int price, bool hasPos, pos, yaw
+
+	private const byte FLAG_ALL_DEAD = 1 << 0;
+
+	private const float STATE_INTERVAL = 0.5f;
+	private const float REQUEST_TIMEOUT = 6f;
+	private const float ALL_DEAD_DELAY = 3f;
+
+	private readonly HashSet<IDType> _ghosts = new();
+	private readonly TickTimer _stateTick = new TickTimer(STATE_INTERVAL, true);
+
+	private ushort _teamDeaths;
+	private bool _allDead;
+	private bool _dirty;
+	private bool _ended;
+
+	// death snapshot for the local ghost revive
+	private ENT_Player.SaveData? _localSave;
+	private bool _localGhost;
+	private bool _localGhostSeparate;
+
+	private IDType _pendingTarget;
+	private float _pendingTime;
+
+	public string ModuleName => "GhostSync";
+	public bool IsEnabled { get; set; } = true;
+
+	/// <summary>World position to revive at while the requester is inside a rest chamber.</summary>
+	internal static Vector3? ChamberExitPosition;
+	internal static float ChamberExitYaw;
+
+	#endregion
+
+	#region[Static accessors]
+
+	/// <summary>Revival is available in this run (co-op, not Iron Knuckle).</summary>
+	public static bool ReviveAvailable {
+		get {
+			try {
+				return MPCore.IsInLobby && CL_GameManager.gMan != null && !CL_GameManager.IsIronKnuckle();
+			} catch {
+				return false;
+			}
+		}
+	}
+
+	public static bool LocalIsGhost => Instance._localGhost;
+
+	/// <summary>The local ghost died on a shortcut and should watch players in the same shortcut first.</summary>
+	public static bool LocalGhostSeparate => Instance._localGhostSeparate;
+
+	public static int GhostCount => Instance._ghosts.Count;
+
+	/// <summary>Revive price: 10 x team deaths, capped at 99.</summary>
+	public static int Price => Mathf.Min(99, Instance._teamDeaths * 10);
+
+	public static List<IDType> GhostIds {
+		get {
+			var list = Instance._ghosts.ToList();
+			list.Sort();
+			return list;
+		}
+	}
+
+	public static bool IsGhost(IDType id) => Instance._ghosts.Contains(id);
+
+	public static string NameOf(IDType id) {
+		try {
+			if (id == MPSteamworks.UserSteamId) return SteamClient.Name;
+			if (RPManager.Instance != null
+				&& RPManager.Instance.Players.TryGetValue(id, out var container)
+				&& !string.IsNullOrEmpty(container.PlayerName)) {
+				return container.PlayerName;
+			}
+			return new Friend(id).Name;
+		} catch {
+			return id.ToString();
+		}
+	}
+
+	/// <summary>Living player asks the host to revive a ghost at the station.</summary>
+	public static bool RequestRevive(IDType target) {
+		try {
+			var self = Instance;
+			if (!ReviveAvailable || !self._ghosts.Contains(target)) return false;
+			var local = ENT_Player.GetPlayer();
+			if (local == null || local.IsDead()) return false;
+			int price = Price;
+			if (CL_GameManager.GetRoaches() < price) return false;
+
+			Vector3 pos = local.transform.position;
+			float yaw = local.transform.eulerAngles.y;
+			if (ChamberExitPosition is Vector3 exit) {
+				pos = exit;
+				yaw = ChamberExitYaw;
+			}
+
+			if (MPSteamworks.IsHost) {
+				self.HostHandleRevive(MPSteamworks.UserSteamId, target, pos, yaw, true);
+			} else {
+				self._pendingTarget = target;
+				self._pendingTime = Time.unscaledTime;
+				var writer = GetWriter(MPSteamworks.UserSteamId, MPProtocol.BroadcastId, PacketType.WorldStateSync);
+				writer.Put(KIND_REVIVE_REQ);
+				writer.Put(target);
+				writer.Put(true);
+				writer.Put(pos);
+				writer.Put(yaw);
+				MPSteamworks.Instance.Broadcast(writer, SendType.Reliable);
+			}
+			return true;
+		} catch (Exception ex) {
+			MPMain.LogError($"[GhostSync] request revive: {ex}");
+			return false;
+		}
+	}
+
+	#endregion
+
+	#region[Module lifecycle]
+
+	private GhostSync() {
+		EventBusNet.OnPlayerDisconnected += OnPlayerDisconnected;
+	}
+
+	public void SyncUpdate(float deltaTime) {
+		if (!MPCore.CanSync) return;
+		if (_pendingTarget != 0 && Time.unscaledTime - _pendingTime > REQUEST_TIMEOUT) {
+			_pendingTarget = 0;
+			MPCore.SystemMessage("Revive request timed out.", UIDisplayType.TipHeader, 4f);
+		}
+		if (MPSteamworks.IsHost && (_dirty || _stateTick.TryTick())) {
+			_dirty = false;
+			BroadcastState();
+		}
+	}
+
+	public void OnResetMap() => ResetRun();
+
+	public void OnLeave() => ResetRun();
+
+	public void OnEnd() => ResetRun();
+
+	private void ResetRun() {
+		_ghosts.Clear();
+		_teamDeaths = 0;
+		_allDead = false;
+		_dirty = false;
+		_ended = false;
+		_localSave = null;
+		_localGhost = false;
+		_localGhostSeparate = false;
+		_pendingTarget = 0;
+		ChamberExitPosition = null;
+		GhostCamera.Stop();
+		ReviveUI.Refresh();
+	}
+
+	private void OnPlayerDisconnected(SteamId steamId) {
+		try {
+			if (!MPSteamworks.IsHost) return;
+			_ghosts.Remove(steamId.Value);
+			RecomputeAllDead();
+			_dirty = true;
+			ReviveUI.Refresh();
+		} catch (Exception ex) {
+			MPMain.LogError($"[GhostSync] disconnect: {ex}");
+		}
+	}
+
+	#endregion
+
+	#region[Death]
+
+	/// <summary>
+	/// Called from the <see cref="CL_GameManager.Die"/> prefix while the local player is already dead.
+	/// Returns true to let the vanilla death/revive sequence run, false when this death becomes a ghost.
+	/// </summary>
+	public bool HandleLocalDeath(string type, ENT_Player local) {
+		if (!MPCore.IsInLobby || CL_GameManager.gMan == null) return true;
+		if (CL_GameManager.runHasEnded) return true;
+		if (local == null || !local.IsDead()) return true;
+		if (_localGhost) return false;
+		if (CL_GameManager.gMan.IsReviving()) return true;
+
+		var disk = CL_GameManager.IsIronKnuckle()
+			? null
+			: CL_SaveManager.GetMostRecentSaveStateByType(CL_SaveManager.SaveState.SaveType.disk, includeEmpty: false);
+		if (disk != null && !IsSaveFlooded(disk)) {
+			// vanilla ReviveSequence loads the disk save; this death is not a ghost
+			ReportLocalDeath(false);
+			return true;
+		}
+
+		CaptureLocalSave(local);
+		ReportLocalDeath(true);
+		_localGhost = true;
+		_localGhostSeparate = MassSync.LocalOwnership;
+
+		try {
+			local.KillEffects(type);
+		} catch (Exception ex) {
+			MPMain.LogError($"[GhostSync] kill effects: {ex}");
+		}
+		try {
+			StatManager.sessionStats.UpdateStatistic("deaths", 1,
+				StatManager.Statistic.DataType.Int, StatManager.Statistic.ModType.Add);
+		} catch (Exception ex) {
+			MPMain.LogError($"[GhostSync] death stat: {ex}");
+		}
+
+		try {
+			// vanilla Die invokes this; M_Chamber uses it to leave a rest chamber, so a ghost is not stuck in a hidden world
+			CL_GameManager._onPlayerDeath?.Invoke();
+		} catch (Exception ex) {
+			MPMain.LogError($"[GhostSync] death event: {ex}");
+		}
+
+		GhostCamera.Begin(local);
+		try {
+			MPCore.SystemMessage("You are a ghost. Jump / Crouch switch the watched player; revive at a rest-room machine.",
+				UIDisplayType.TipHeader, 6f);
+		} catch (Exception ex) {
+			MPMain.LogError($"[GhostSync] ghost message: {ex}");
+		}
+		ReviveUI.Refresh();
+		MPMain.LogInfo($"[GhostSync] local player became a ghost ({type})");
+		return false;
+	}
+
+	private void ReportLocalDeath(bool ghost) {
+		IDType id = MPSteamworks.UserSteamId;
+		if (ghost) _ghosts.Add(id);
+		else _ghosts.Remove(id);
+
+		if (MPSteamworks.IsHost) {
+			_teamDeaths++;
+			RecomputeAllDead();
+			_dirty = true;
+		} else {
+			var writer = GetWriter(id, MPProtocol.BroadcastId, PacketType.WorldStateSync);
+			writer.Put(KIND_DEATH);
+			writer.Put(ghost);
+			MPSteamworks.Instance.Broadcast(writer, SendType.Reliable);
+		}
+		ReviveUI.Refresh();
+	}
+
+	private void CaptureLocalSave(ENT_Player local) {
+		var state = new CL_SaveManager.SaveState { type = CL_SaveManager.SaveState.SaveType.disk };
+		try {
+			state.UpdatePlayerData(local);
+			MPMain.LogInfo("[GhostSync] death save captured");
+		} catch (Exception ex) {
+			// the position block can fail inside a chamber; inventory/perks are already captured by then
+			MPMain.LogError($"[GhostSync] capture save: {ex}");
+		}
+		_localSave = state.playerData;
+		if (_localSave == null) MPMain.LogWarning("[GhostSync] death save is empty, revive will use the bare player");
+	}
+
+	/// <summary>True when the disk save spawns below the shared mass and cannot be used.</summary>
+	private static bool IsSaveFlooded(CL_SaveManager.SaveState save) {
+		try {
+			if (save?.levelData == null || save.levelData.Count == 0) return false;
+			var level = save.levelData[0];
+			if (level == null || string.IsNullOrEmpty(level.levelName)) return false;
+			if (!TryGetMassY(out float massY)) return false;
+			if (!ReviveAlign.TryGetLevelPose(level.levelName, out var levelPos, out var levelRot)) {
+				MPMain.LogWarning($"[GhostSync] disk save level {level.levelName} pose unknown, allowing it");
+				return false;
+			}
+			Vector3 world = levelPos + levelRot * level.playerRespawnPositionRelativeToLevel;
+			// DEN_DeathFloor kills below its center by one meter
+			bool flooded = world.y < massY - 1f;
+			if (flooded) {
+				MPMain.LogInfo($"[GhostSync] disk save flooded: respawn y {world.y:0.##} < mass {massY:0.##}");
+			}
+			return flooded;
+		} catch (Exception ex) {
+			MPMain.LogError($"[GhostSync] flood check: {ex}");
+			return false;
+		}
+	}
+
+	private static bool TryGetMassY(out float y) {
+		y = 0f;
+		try {
+			if (MassSync.TryGetSharedY(out y)) return true;
+			var floor = DEN_DeathFloor.instance;
+			if (floor != null) {
+				y = floor.transform.position.y;
+				return true;
+			}
+		} catch {
+			// ignore
+		}
+		return false;
+	}
+
+	#endregion
+
+	#region[Network]
+
+	public void HandlePacket(IDType senderId, byte kind, DataReader reader) {
+		try {
+			if (kind == KIND_DEATH) {
+				if (!MPSteamworks.IsHost || senderId == MPSteamworks.UserSteamId) return;
+				if (!MPSteamworks.Instance.MemberIDs.Contains(senderId)) return;
+				bool ghost = reader.GetBool();
+				if (ghost) _ghosts.Add(senderId);
+				else _ghosts.Remove(senderId);
+				_teamDeaths++;
+				RecomputeAllDead();
+				_dirty = true;
+				ReviveUI.Refresh();
+				return;
+			}
+
+			if (kind == KIND_STATE) {
+				if (MPSteamworks.IsHost) return;
+				ushort deaths = reader.GetUShort();
+				byte flags = reader.GetByte();
+				byte count = reader.GetByte();
+				var ids = new List<IDType>(count);
+				for (int i = 0; i < count; i++) ids.Add(reader.GetULong());
+				bool allDead = (flags & FLAG_ALL_DEAD) != 0;
+
+				bool changed = deaths != _teamDeaths || allDead != _allDead || _ghosts.Count != ids.Count;
+				if (!changed) {
+					foreach (var id in ids) {
+						if (!_ghosts.Contains(id)) { changed = true; break; }
+					}
+				}
+				_teamDeaths = deaths;
+				_allDead = allDead;
+				if (changed) {
+					_ghosts.Clear();
+					foreach (var id in ids) _ghosts.Add(id);
+					ReviveUI.Refresh();
+				}
+				if (allDead) HandleAllDead();
+				return;
+			}
+
+			if (kind == KIND_REVIVE_REQ) {
+				if (!MPSteamworks.IsHost || senderId == MPSteamworks.UserSteamId) return;
+				IDType target = reader.GetULong();
+				bool hasPos = reader.GetBool();
+				Vector3 pos = hasPos ? reader.GetVector3() : Vector3.zero;
+				float yaw = hasPos ? reader.GetFloat() : 0f;
+				HostHandleRevive(senderId, target, pos, yaw, hasPos);
+				return;
+			}
+
+			if (kind == KIND_REVIVE) {
+				IDType target = reader.GetULong();
+				IDType requester = reader.GetULong();
+				int price = reader.GetInt();
+				bool hasPos = reader.GetBool();
+				Vector3 pos = hasPos ? reader.GetVector3() : Vector3.zero;
+				float yaw = hasPos ? reader.GetFloat() : 0f;
+				ApplyRevive(target, requester, price, pos, yaw, hasPos);
+			}
+		} catch (Exception ex) {
+			MPMain.LogError($"[GhostSync] packet {kind}: {ex}");
+		}
+	}
+
+	private void BroadcastState() {
+		try {
+			var writer = GetWriter(MPSteamworks.UserSteamId, MPProtocol.BroadcastId, PacketType.WorldStateSync);
+			writer.Put(KIND_STATE);
+			writer.Put(_teamDeaths);
+			writer.Put((byte)(_allDead ? FLAG_ALL_DEAD : 0));
+			byte count = (byte)Math.Min(_ghosts.Count, 255);
+			writer.Put(count);
+			int sent = 0;
+			foreach (var id in _ghosts) {
+				if (sent++ >= count) break;
+				writer.Put(id);
+			}
+			MPSteamworks.Instance.Broadcast(writer, SendType.Reliable);
+		} catch (Exception ex) {
+			MPMain.LogError($"[GhostSync] broadcast state: {ex}");
+		}
+	}
+
+	private void HostHandleRevive(IDType requester, IDType target, Vector3 pos, float yaw, bool hasPos) {
+		if (_ended || !ReviveAvailable) return;
+		if (requester == 0 || !MPSteamworks.Instance.MemberIDs.Contains(requester)) return;
+		if (!_ghosts.Contains(target)) return;
+		if (_ghosts.Contains(requester)) return; // the dead cannot revive
+
+		int price = Price;
+		_ghosts.Remove(target);
+		RecomputeAllDead();
+
+		var writer = GetWriter(MPSteamworks.UserSteamId, MPProtocol.BroadcastId, PacketType.WorldStateSync);
+		writer.Put(KIND_REVIVE);
+		writer.Put(target);
+		writer.Put(requester);
+		writer.Put(price);
+		writer.Put(hasPos);
+		if (hasPos) {
+			writer.Put(pos);
+			writer.Put(yaw);
+		}
+		MPSteamworks.Instance.Broadcast(writer, SendType.Reliable);
+
+		ApplyRevive(target, requester, price, pos, yaw, hasPos);
+		_dirty = true;
+		MPMain.LogInfo($"[GhostSync] revive {target} by {requester} for {price}");
+	}
+
+	private void ApplyRevive(IDType target, IDType requester, int price, Vector3 pos, float yaw, bool hasPos) {
+		bool wasGhost = _ghosts.Remove(target);
+		if (target == MPSteamworks.UserSteamId) LocalRevive(pos, yaw, hasPos);
+		if (requester == MPSteamworks.UserSteamId) {
+			if (price > 0) CL_GameManager.AddRoaches(-price);
+			MPCore.SystemMessage($"Revived {NameOf(target)} for {price} roaches.",
+				UIDisplayType.TipHeader, 5f);
+		}
+		if (_pendingTarget == target) _pendingTarget = 0;
+		if (wasGhost) ReviveUI.Refresh();
+	}
+
+	private void RecomputeAllDead() {
+		bool all = false;
+		try {
+			var members = MPSteamworks.Instance?.MemberIDs;
+			if (members != null && members.Count > 0) {
+				all = true;
+				foreach (var id in members) {
+					if (!_ghosts.Contains(id)) { all = false; break; }
+				}
+			}
+		} catch (Exception ex) {
+			MPMain.LogError($"[GhostSync] all dead check: {ex}");
+		}
+		if (all == _allDead) return;
+		_allDead = all;
+		_dirty = true;
+		if (all) HandleAllDead();
+	}
+
+	private void HandleAllDead() {
+		if (_ended) return;
+		_ended = true;
+		GhostCamera.Stop();
+		MPMain.LogInfo("[GhostSync] all players are ghosts, ending the run");
+		if (MPCore.Instance != null) MPCore.Instance.StartCoroutine(EndRunAfterDelay());
+	}
+
+	private IEnumerator EndRunAfterDelay() {
+		yield return new WaitForSecondsRealtime(ALL_DEAD_DELAY);
+		if (CL_GameManager.runHasEnded || CL_GameManager.gMan == null) yield break;
+		try {
+			var method = AccessTools.Method(typeof(CL_GameManager), "EndGameSequence");
+			if (method != null) {
+				CL_GameManager.gMan.StartCoroutine(
+					(IEnumerator)method.Invoke(CL_GameManager.gMan, new object[] { false }));
+			}
+		} catch (Exception ex) {
+			MPMain.LogError($"[GhostSync] end run: {ex}");
+		}
+	}
+
+	#endregion
+
+	#region[Local revive]
+
+	private void LocalRevive(Vector3 pos, float yaw, bool hasPos) {
+		var local = ENT_Player.GetPlayer();
+		if (local == null) return;
+		if (!_localGhost && !local.IsDead()) return;
+
+		GhostCamera.Stop();
+		var data = _localSave;
+		_localSave = null;
+		_localGhost = false;
+		_localGhostSeparate = false;
+
+		try {
+			if (data != null) {
+				WipeInventory(data, local);
+				data.LoadDataIntoPlayer(local, loadInventory: true, loadPerks: true, loadBuffs: true);
+			}
+			if (local.IsDead()) local.Revive();
+			local.SetGravityMult(1f);
+			local.SetGravity(true);
+		} catch (Exception ex) {
+			MPMain.LogError($"[GhostSync] local revive: {ex}");
+			try { if (local.IsDead()) local.Revive(); } catch { /* ignore */ }
+		}
+
+		try {
+			if (hasPos) {
+				local.Teleport(pos, Quaternion.Euler(0f, yaw, 0f));
+				local.camTransform.localRotation = Quaternion.identity;
+			}
+			local.ResetCameraInterpolation();
+		} catch (Exception ex) {
+			MPMain.LogError($"[GhostSync] revive teleport: {ex}");
+		}
+
+		ReviveUI.Refresh();
+		MPMain.LogInfo("[GhostSync] local player revived");
+	}
+
+	/// <summary>Original disk wipe rules (CL_SaveManager.LoadSave, disk branch) without a world reload.</summary>
+	private static void WipeInventory(ENT_Player.SaveData data, ENT_Player player) {
+		var type = CL_SaveManager.SaveState.SaveType.disk;
+		// the vanilla wipe runs on a freshly loaded player: drop the death-state pouch contents first, otherwise
+		// ProcessWipeInventory would skip savewithdisk items that are still sitting in the pouches
+		try {
+			var inv = ENT_Player.GetInventory();
+			if (inv != null) {
+				inv.LoadPouches(
+					Array.Empty<Inventory.Pouch.PouchSaveData>(),
+					Array.Empty<Inventory.Pouch.PouchSaveData>());
+			}
+		} catch (Exception ex) {
+			MPMain.LogError($"[GhostSync] clear pouches: {ex}");
+		}
+		data.pouchInventory ??= Array.Empty<Inventory.Pouch.PouchSaveData>();
+		data.pocketInventory ??= Array.Empty<Inventory.Pouch.PouchSaveData>();
+		data.perks ??= new List<Perk.PerkSaveData>();
+		data.allPerks ??= new List<Perk.PerkSaveData>();
+		data.inventory ??= Array.Empty<Item>();
+
+		foreach (var pouch in data.pouchInventory) {
+			if (pouch?.items == null) continue;
+			pouch.items = data.ProcessWipeInventory(player, pouch.items.ToArray(), type, false).ToList();
+		}
+		foreach (var pocket in data.pocketInventory) {
+			if (pocket?.items == null) continue;
+			pocket.items = data.ProcessWipeInventory(player, pocket.items.ToArray(), type, false).ToList();
+		}
+
+		bool hasHammer = false;
+		foreach (var pouch in data.pouchInventory.Concat(data.pocketInventory)) {
+			if (pouch?.items == null) continue;
+			foreach (var item in pouch.items) {
+				if (item != null && item.HasTag("hammer")) { hasHammer = true; break; }
+			}
+			if (hasHammer) break;
+		}
+
+		data.inventory = data.ProcessWipeInventory(player, data.inventory, type, !hasHammer);
+		data.handInventory = new Item[2];
+
+		if (!data.HasPerk("Perk_AnomalousBonds")) {
+			foreach (var pouch in data.pouchInventory.Concat(data.pocketInventory)) {
+				if (pouch?.items == null) continue;
+				for (int i = pouch.items.Count - 1; i >= 0; i--) {
+					if (!pouch.items[i].HasTag("savewithdisk")) pouch.items.RemoveAt(i);
+				}
+			}
+		}
+	}
+
+	#endregion
+}
+
+// A rest chamber hides the world, so the requester's revive point is the chamber exit instead of the station.
+[HarmonyPatch(typeof(UT_ChamberLoader), nameof(UT_ChamberLoader.EnterChamber))]
+public static class Patch_GhostSync_ChamberEnter {
+	private static void Prefix() {
+		try {
+			var local = ENT_Player.GetPlayer();
+			if (local == null) return;
+			GhostSync.ChamberExitPosition = local.transform.position;
+			GhostSync.ChamberExitYaw = local.transform.eulerAngles.y;
+		} catch (Exception ex) {
+			MPMain.LogError($"[GhostSync] chamber enter: {ex}");
+		}
+	}
+}
+
+[HarmonyPatch(typeof(UT_ChamberLoader), nameof(UT_ChamberLoader.LeaveChamber))]
+public static class Patch_GhostSync_ChamberLeave {
+	private static void Postfix() {
+		try {
+			GhostSync.ChamberExitPosition = null;
+		} catch (Exception ex) {
+			MPMain.LogError($"[GhostSync] chamber leave: {ex}");
+		}
+	}
+}

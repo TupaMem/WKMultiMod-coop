@@ -164,6 +164,18 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 	public static void PopMassTrigger() => _massTriggerDepth = Math.Max(0, _massTriggerDepth - 1);
 
 	public bool HasState => _hasState;
+
+	/// <summary>Current shared mass height, if any state is known (owner or mirror).</summary>
+	public static bool TryGetSharedY(out float y) {
+		y = 0f;
+		try {
+			if (!Instance._hasState) return false;
+			y = Instance._state.Y;
+			return true;
+		} catch {
+			return false;
+		}
+	}
 	public LevelInfo? TeamLevel => _teamLevel;
 	public float TeamTravelMax => _teamTravelMax;
 
@@ -330,6 +342,10 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 	public void HandlePacket(IDType senderId, DataReader reader) {
 		try {
 			byte kind = reader.GetByte();
+			if (kind >= GhostSync.KIND_DEATH) {
+				GhostSync.Instance.HandlePacket(senderId, kind, reader);
+				return;
+			}
 			if (kind == KIND_STATE) {
 				IDType owner = _ownerId != 0 ? _ownerId : MPSteamworks.Instance.HostSteamId;
 				if (senderId != owner) return;
@@ -913,7 +929,7 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 		&& report.Phantom;
 
 	/// <summary>True if a fresh progress report says this player is hidden inside a rest chamber.</summary>
-	private bool IsChamber(IDType id) =>
+	internal bool IsChamber(IDType id) =>
 		_progress.TryGetValue(id, out var report)
 		&& Time.unscaledTime - report.Time <= PROGRESS_STALE
 		&& report.Chamber;

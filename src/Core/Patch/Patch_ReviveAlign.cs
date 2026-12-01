@@ -114,6 +114,22 @@ public static class ReviveAlign {
 	}
 
 	/// <summary>
+	/// 关卡的世界位姿: 优先读取已加载关卡, 否则使用生成完成时的缓存.
+	/// </summary>
+	public static bool TryGetLevelPose(string levelName, out Vector3 pos, out Quaternion rot) {
+		pos = Vector3.zero;
+		rot = Quaternion.identity;
+		if (string.IsNullOrEmpty(levelName)) return false;
+		if (WorldLoader.instance != null
+			&& TryGetOldPose(WorldLoader.instance, levelName, out pos, out rot, out _)) return true;
+		if (_poseCache.TryGetValue(levelName, out var cached)) {
+			(pos, rot) = cached;
+			return true;
+		}
+		return false;
+	}
+
+	/// <summary>
 	/// 读档前: 记下存档关卡当前的世界位姿
 	/// </summary>
 	public static void OnLoadSave(CL_SaveManager.SaveState save) {

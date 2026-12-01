@@ -1,0 +1,154 @@
+﻿using System;
+using System.Collections.Generic;
+using UnityEngine;
+using WKMPMod.Core;
+using WKMPMod.RemotePlayers;
+
+namespace WKMPMod.World;
+
+/// <summary>
+/// Free camera for a dead co-op player. It follows a living teammate and lets the ghost look around and switch
+/// targets with Jump / Crouch. While the local player is dead the game does not drive the camera, so writing
+/// <see cref="ENT_Player.camRoot"/> directly is enough.
+/// </summary>
+public class GhostCamera : MonoBehaviour {
+	private static GhostCamera? _instance;
+
+	private ENT_Player? _local;
+	private float _eye = 1.6f;
+	private float _yaw;
+	private float _pitch;
+	private IDType _lastTarget;
+
+	private readonly List<IDType> _targets = new();
+	private int _index;
+	private float _retargetTime;
+	private float _switchCooldown;
+
+	public static void Begin(ENT_Player local) {
+		try {
+			Stop();
+			if (local == null) return;
+			var go = new GameObject("MP Ghost Camera");
+			_instance = go.AddComponent<GhostCamera>();
+			_instance._local = local;
+
+			float eye = local.mainCamTarget != null ? local.mainCamTarget.localPosition.y : 1.6f;
+			_instance._eye = Mathf.Clamp(eye > 0.05f ? eye : 1.6f, 0.2f, 3f);
+
+			var rootRot = local.camRoot != null ? local.camRoot.transform.eulerAngles : local.transform.eulerAngles;
+			_instance._yaw = rootRot.y;
+			float pitch = local.camTransform != null ? local.camTransform.localEulerAngles.x : 0f;
+			if (pitch > 180f) pitch -= 360f;
+			_instance._pitch = Mathf.Clamp(pitch, -80f, 80f);
+			_instance._retargetTime = 0f;
+			MPMain.LogInfo("[GhostSync] ghost camera started");
+		} catch (Exception ex) {
+			MPMain.LogError($"[GhostSync] ghost camera begin: {ex}");
+			Stop();
+		}
+	}
+
+	public static void Stop() {
+		try {
+			if (_instance == null) return;
+			UnityEngine.Object.Destroy(_instance.gameObject);
+		} catch {
+			// ignore
+		} finally {
+			_instance = null;
+		}
+	}
+
+	private void Update() {
+		try {
+			if (_local == null || !_local.IsDead()) {
+				Stop();
+				return;
+			}
+
+			if (Time.unscaledTime >= _retargetTime) {
+				RefreshTargets();
+				_retargetTime = Time.unscaledTime + 0.5f;
+			}
+
+			if (_switchCooldown > 0f) _switchCooldown -= Time.unscaledDeltaTime;
+			if (_targets.Count > 1 && _switchCooldown <= 0f) {
+				if (InputManager.GetButton("Jump").Down) {
+					_index = (_index + 1) % _targets.Count;
+					_switchCooldown = 0.25f;
+				} else if (InputManager.GetButton("Crouch").Down) {
+					_index = (_index - 1 + _targets.Count) % _targets.Count;
+					_switchCooldown = 0.25f;
+				}
+			}
+
+			Vector2 look = InputManager.GetLookVector();
+			_yaw += look.x;
+			float dy = look.y;
+			if (SettingsManager.settings.invertY) dy = -dy;
+			_pitch = Mathf.Clamp(_pitch - dy, -80f, 80f);
+		} catch (Exception ex) {
+			MPMain.LogError($"[GhostSync] ghost camera update: {ex}");
+		}
+	}
+
+	private void LateUpdate() {
+		try {
+			var local = _local;
+			if (local == null || local.camRoot == null) return;
+
+			Vector3 pos = local.camRoot.transform.position;
+			var container = CurrentTarget(out IDType target);
+			if (container != null && container.PlayerObject != null) {
+				Vector3 targetPos = container.PlayerObject.transform.position + Vector3.up * _eye;
+				if (target != _lastTarget || Vector3.Distance(pos, targetPos) > 20f) {
+					pos = targetPos;
+					_lastTarget = target;
+				} else {
+					float k = 1f - Mathf.Exp(-12f * Time.unscaledDeltaTime);
+					pos = Vector3.Lerp(pos, targetPos, k);
+				}
+			}
+
+			local.camRoot.transform.position = pos;
+			local.camRoot.transform.rotation = Quaternion.Euler(_pitch, _yaw, 0f);
+		} catch (Exception ex) {
+			MPMain.LogError($"[GhostSync] ghost camera late update: {ex}");
+		}
+	}
+
+	private RPContainer? CurrentTarget(out IDType id) {
+		id = 0;
+		if (_targets.Count == 0) return null;
+		if (_index >= _targets.Count) _index = 0;
+		id = _targets[_index];
+		if (!RPManager.Instance.Players.TryGetValue(id, out var container)) return null;
+		if (container == null || !container.IsModelReady || container.IsDead || container.PlayerObject == null) return null;
+		return container;
+	}
+
+	private void RefreshTargets() {
+		try {
+			_targets.Clear();
+			bool separate = GhostSync.LocalGhostSeparate;
+			var any = new List<IDType>();
+			foreach (var kvp in RPManager.Instance.Players) {
+				var container = kvp.Value;
+				if (container == null || !container.IsModelReady || container.IsDead || container.PlayerObject == null) continue;
+				if (MassSync.Instance.IsChamber(kvp.Key)) continue;
+				any.Add(kvp.Key);
+				// shortcut players live in a different coordinate frame: only same-branch ghosts follow them
+				if (separate == MassSync.Instance.IsSeparate(kvp.Key)) _targets.Add(kvp.Key);
+			}
+			// known gap: a shortcut with no living player cannot be unloaded, so the ghost may watch another branch
+			if (_targets.Count == 0) _targets.AddRange(any);
+
+			_targets.Sort();
+			if (_index >= _targets.Count) _index = 0;
+			if (_targets.Count > 0 && !_targets.Contains(_lastTarget)) _lastTarget = 0;
+		} catch (Exception ex) {
+			MPMain.LogError($"[GhostSync] ghost targets: {ex}");
+		}
+	}
+}
