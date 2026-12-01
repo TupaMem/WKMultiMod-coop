@@ -1,4 +1,5 @@
 ﻿using HarmonyLib;
+using Steamworks;
 using Steamworks.Data;
 using System;
 using System.Collections;
@@ -18,18 +19,21 @@ namespace WKMPMod.World;
 /// <summary>
 /// Shared mass (DEN_DeathFloor) ownership.
 /// <para>
-/// The host owns the shared state: absolute height, <c>speed</c>, <c>speedMult</c>, <c>active</c>, <c>hasStarted</c>.
-/// It still runs the game's own <see cref="DEN_DeathFloor.Update"/> on its local floor, but with team inputs patched in:
-/// travel distance = the fastest living player (mass wakes on the first player), speed growth threshold = the team
-/// average, tile multiplier = the tile midway between the slowest and fastest living player, rubberband distance =
-/// distance to the middle player instead of the host's own. The result is copied into the state and broadcast.
+/// The mass owner owns the shared state: absolute height, <c>speed</c>, <c>speedMult</c>, <c>active</c>,
+/// <c>hasStarted</c>. It is the host; when the host is on a campaign shortcut, the host delegates ownership to a
+/// client that is still on the main route. The owner still runs the game's own <see cref="DEN_DeathFloor.Update"/>
+/// on its local floor, but with team inputs patched in: travel distance = the fastest living player (mass wakes on
+/// the first player), speed growth threshold = the team average, tile multiplier = the tile midway between the
+/// slowest and fastest living player, rubberband distance = distance to the middle player instead of its own.
+/// The result is copied into the state and broadcast.
 /// </para>
 /// <para>
-/// Clients mirror the received state into their own <see cref="DEN_DeathFloor"/> and do not simulate it locally.
-/// Scripted <see cref="UT_GooController"/> events are forwarded to the host; automatic trigger-zone events are applied
-/// once (the first player wins), and automatic raises wait until no living player is below the target height.
+/// Non-owners mirror the received state into their own <see cref="DEN_DeathFloor"/> and do not simulate it locally.
+/// Scripted <see cref="UT_GooController"/> events are forwarded to the owner; automatic trigger-zone events are
+/// applied once (the first player wins), and automatic raises wait until no living player is below the target height.
+/// A player on a shortcut runs its own local mass and is left out of the team mass while it is in a separate frame.
 /// A client that receives nothing for <see cref="CLIENT_TIMEOUT"/> seconds falls back to the vanilla local simulation
-/// (no host migration yet).
+/// (no lobby-host migration yet).
 /// </para>
 /// </summary>
 public class MassSync : Singleton<MassSync>, ISyncModule {
@@ -42,9 +46,10 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 	private const float CLIENT_TIMEOUT = 3f;
 	private const float PROGRESS_STALE = 10f;
 
-	private const byte KIND_STATE = 0;     // host -> clients
-	private const byte KIND_PROGRESS = 1;  // client -> host
-	private const byte KIND_EVENT = 2;     // client -> host
+	private const byte KIND_STATE = 0;     // owner -> everyone
+	private const byte KIND_PROGRESS = 1;  // player -> everyone
+	private const byte KIND_EVENT = 2;     // player -> owner
+	private const byte KIND_OWNER = 3;     // host -> everyone
 
 	private const byte FLAG_ACTIVE = 1 << 0;
 	private const byte FLAG_STARTED = 1 << 1;
@@ -68,6 +73,9 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 	private const byte EV_MOVE_HEIGHT = 10;
 	private const byte EV_MOVE_HEIGHT_IF_ABOVE = 11;
 	private const byte EV_RAISE_OVER_TIME = 12;
+
+	/// <summary>Progress packet flag: this player is on a shortcut branch in a separate coordinate frame.</summary>
+	private const byte PROGRESS_SEPARATE = 1 << 0;
 
 	private const float RAISE_MARGIN = 2f;
 
@@ -93,6 +101,7 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 		public float Resist;
 		public float SpeedMult;
 		public float Slow;
+		public bool Separate;
 		public float Time;
 	}
 
@@ -115,8 +124,11 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 	/// <summary>Shared mass mirrors/authority is in effect for the local player.</summary>
 	public static bool Active => SharedMode && !LocalOwnership;
 
-	/// <summary>A client currently mirrors host state (as opposed to the timeout fallback to local simulation).</summary>
-	public static bool Mirroring => Active && !MPSteamworks.IsHost && Instance._hasState;
+	/// <summary>The local player currently simulates the shared mass and broadcasts it.</summary>
+	public static bool IsOwner => Active && Instance._ownerId == MPSteamworks.UserSteamId;
+
+	/// <summary>A non-owner currently mirrors the owner's state (as opposed to the timeout fallback).</summary>
+	public static bool Mirroring => Active && !IsOwner && Instance._hasState;
 
 	/// <summary>True while DEN_DeathFloor.Update runs with team inputs patched in.</summary>
 	public static bool InMassUpdate { get; internal set; }
@@ -144,6 +156,8 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 	private bool _hasState;
 	private ushort _seq;
 	private float _lastStateTime;
+	// who simulates the shared mass: the host, or a main-route client while the host is on a shortcut
+	private IDType _ownerId;
 
 	private readonly TickTimer _stateTick = new TickTimer((int)STATE_HZ, true);
 	private readonly TickTimer _progressTick = new TickTimer((int)PROGRESS_HZ, true);
@@ -155,7 +169,7 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 	// automatic raise waiting for the last living player below the target
 	private float? _pendingRaise;
 
-	// team metrics for the current host frame
+	// team metrics for the current owner frame
 	private int _memberCount = 1;
 	private float _teamTravelMax;
 	private float _teamTravelAvg;
@@ -177,9 +191,71 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 	#region[Module lifecycle]
 
 	public void ReadyUpdate(float deltaTime) {
-		if (!MPCore.IsInLobby || !MPSteamworks.IsHost || !_flagTick.TryTick()) return;
+		// a campaign shortcut player runs their own local mass until the world merges back into the main route
+		LocalOwnership = SharedMode && ShortcutMergeModule.ModeOn && ShortcutMergeModule.InSeparateFrame;
+		if (!SharedMode) return;
+		if (_ownerId == 0 || !MPSteamworks.Instance.MemberIDs.Contains(_ownerId)) {
+			_ownerId = MPSteamworks.Instance.HostSteamId;
+			_seq = 0;
+		}
+		if (!MPSteamworks.IsHost || !_flagTick.TryTick()) return;
 		// safety net: the flag may not be in the lobby data if the lobby was created by a build without it
 		if (MPSteamworks.Instance.LobbyData?.ContainsKey(LOBBY_FLAG) != true) PublishFlag();
+		UpdateOwnership();
+	}
+
+	/// <summary>
+	/// Host only: hands the shared mass to a main-route client while the host is on a shortcut, and takes it back
+	/// once the host is back on the main route. Runs once a second; assignments are reliable packets.
+	/// </summary>
+	private void UpdateOwnership() {
+		if (LocalOwnership) {
+			// the host runs its own shortcut mass; another main-route player keeps the shared mass going
+			bool ownerOk = _ownerId != MPSteamworks.UserSteamId && !IsSeparate(_ownerId);
+			if (ownerOk) {
+				// repeat the assignment so peers that joined after it also know the owner
+				BroadcastOwner(_ownerId);
+				return;
+			}
+			IDType next = PickDelegate();
+			if (next != 0) {
+				AssignOwner(next);
+			} else if (_ownerId != MPSteamworks.UserSteamId) {
+				// nobody is on the main route: keep the state, but do not broadcast the shortcut mass as shared
+				_ownerId = MPSteamworks.UserSteamId;
+				_seq = 0;
+				MPMain.LogInfo("[MassSync] no main-route client to own the shared mass");
+			}
+			return;
+		}
+		if (_ownerId != MPSteamworks.UserSteamId) AssignOwner(MPSteamworks.UserSteamId);
+	}
+
+	/// <summary>Lowest-id player on the main route with a fresh progress report.</summary>
+	private IDType PickDelegate() {
+		IDType best = 0;
+		foreach (var id in MPSteamworks.Instance.MemberIDs) {
+			if (id == MPSteamworks.UserSteamId) continue;
+			if (!_progress.TryGetValue(id, out var report) || Time.unscaledTime - report.Time > PROGRESS_STALE) continue;
+			if (report.Separate) continue;
+			if (best == 0 || id < best) best = id;
+		}
+		return best;
+	}
+
+	private void AssignOwner(IDType owner) {
+		if (owner == _ownerId) return;
+		_ownerId = owner;
+		_seq = 0;
+		MPMain.LogInfo($"[MassSync] mass owner -> {owner}");
+		BroadcastOwner(owner);
+	}
+
+	private void BroadcastOwner(IDType owner) {
+		var writer = GetWriter(MPSteamworks.UserSteamId, MPProtocol.BroadcastId, PacketType.WorldStateSync);
+		writer.Put(KIND_OWNER);
+		writer.Put(owner);
+		MPSteamworks.Instance.Broadcast(writer, SendType.Reliable);
 	}
 
 	public void SyncUpdate(float deltaTime) {
@@ -187,16 +263,15 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 			ClearState();
 			return;
 		}
-		// shortcut/local ownership: this player's mass is separate, so neither mirror nor broadcast it
-		if (!Active) return;
-		if (MPSteamworks.IsHost) {
+		// shortcut/local ownership: this player's mass is separate, so neither mirror nor broadcast it.
+		// The progress heartbeat still goes out, so the owner and the host know to leave this player out.
+		if (IsOwner) {
 			if (_hasState && _stateTick.TryTick()) BroadcastState();
 			return;
 		}
-		// shortcut: no packet for too long -> vanilla local simulation until the host comes back
-		if (_hasState && Time.unscaledTime - _lastStateTime > CLIENT_TIMEOUT) {
+		if (Active && _hasState && Time.unscaledTime - _lastStateTime > CLIENT_TIMEOUT) {
 			_hasState = false;
-			MPMain.LogWarning("[MassSync] host mass state timed out, local simulation restored");
+			MPMain.LogWarning("[MassSync] mass state timed out, local simulation restored");
 		}
 		if (_progressTick.TryTick()) SendProgress();
 	}
@@ -213,6 +288,7 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 		OnResetMap();
 		ClearState();
 		_seq = 0;
+		_ownerId = 0;
 		LocalOwnership = false;
 	}
 
@@ -231,7 +307,8 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 		try {
 			byte kind = reader.GetByte();
 			if (kind == KIND_STATE) {
-				if (senderId != MPSteamworks.Instance.HostSteamId) return;
+				IDType owner = _ownerId != 0 ? _ownerId : MPSteamworks.Instance.HostSteamId;
+				if (senderId != owner) return;
 				ushort seq = reader.GetUShort();
 				if (_hasState && (short)(seq - _seq) <= 0) return;
 				float y = reader.GetFloat();
@@ -246,25 +323,36 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 				return;
 			}
 			if (kind == KIND_PROGRESS) {
-				if (!MPSteamworks.IsHost || senderId == MPSteamworks.UserSteamId) return;
+				if (senderId == MPSteamworks.UserSteamId) return;
 				_progress[senderId] = new Progress {
 					Ordinal = reader.GetInt(),
 					Travel = reader.GetFloat(),
 					Resist = reader.GetFloat(),
 					SpeedMult = reader.GetFloat(),
 					Slow = reader.GetFloat(),
+					Separate = (reader.GetByte() & PROGRESS_SEPARATE) != 0,
 					Time = Time.unscaledTime,
 				};
 				return;
 			}
 			if (kind == KIND_EVENT) {
-				if (!MPSteamworks.IsHost || senderId == MPSteamworks.UserSteamId) return;
+				if (!IsOwner || senderId == MPSteamworks.UserSteamId) return;
 				ulong key = reader.GetULong();
 				byte source = reader.GetByte();
 				byte ev = reader.GetByte();
 				float value = reader.GetFloat();
 				if (source != SOURCE_DELIBERATE && !TryMarkSeen(key)) return;
 				ApplyEvent(source, ev, value);
+				return;
+			}
+			if (kind == KIND_OWNER) {
+				if (senderId != MPSteamworks.Instance.HostSteamId) return;
+				IDType next = reader.GetULong();
+				if (next == _ownerId) return;
+				_ownerId = next;
+				_seq = 0;
+				_lastStateTime = Time.unscaledTime;
+				MPMain.LogInfo($"[MassSync] mass owner -> {next}");
 			}
 		} catch (Exception ex) {
 			MPMain.LogError($"[MassSync] packet: {ex}");
@@ -287,14 +375,15 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 
 	private void SendProgress() {
 		var player = ENT_Player.GetPlayer();
-		var writer = GetWriter(MPSteamworks.UserSteamId, MPSteamworks.Instance.HostSteamId, PacketType.WorldStateSync);
+		var writer = GetWriter(MPSteamworks.UserSteamId, MPProtocol.BroadcastId, PacketType.WorldStateSync);
 		writer.Put(KIND_PROGRESS);
 		writer.Put(LocalOrdinal());
 		writer.Put(CL_GameManager.GetPlayerTravelDistance());
 		writer.Put(GetBuff(player, "massResist"));
 		writer.Put(GetBuff(player, "massSpeedMult"));
 		writer.Put(GetBuff(player, "massSlow"));
-		MPSteamworks.Instance.SendToHost(writer, SendType.Unreliable);
+		writer.Put(LocalOwnership ? PROGRESS_SEPARATE : (byte)0);
+		MPSteamworks.Instance.Broadcast(writer, SendType.Unreliable);
 	}
 
 	private static float GetBuff(ENT_Player? player, string id) {
@@ -311,8 +400,9 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 
 	/// <summary>
 	/// Called by the UT_GooController patch. Returns true to let the vanilla method run, false to block it.
-	/// A client always forwards the event to the host (its own mass is a mirror); the host applies scripted events
-	/// locally and deduplicates automatic sources. Automatic height raises are applied through the waiting rule.
+	/// A non-owner always forwards the event to the mass owner (its own mass is a mirror); the owner applies
+	/// scripted events locally and deduplicates automatic sources. Automatic height raises are applied through
+	/// the waiting rule.
 	/// </summary>
 	public bool BeforeControllerEvent(UT_GooController controller, MethodBase method, object[] args) {
 		if (!Active) return true;
@@ -385,33 +475,36 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 				return true;
 		}
 
-		if (MPSteamworks.IsHost) {
+		if (IsOwner) {
 			if (source == SOURCE_DELIBERATE) {
 				// a deliberate height change (or a reset) supersedes any scripted raise that is still waiting
 				if (height || ev == EV_RESET) _pendingRaise = null;
 				return true;
 			}
 			if (!TryMarkSeen(key)) return false;
-			// All automatic events go through the same path for host and clients, so a reset also cancels a
+			// All automatic events go through the same path for owner and clients, so a reset also cancels a
 			// waiting raise and the "once" rule is enforced in one place.
 			ApplyEvent(source, ev, value);
 			return false;
 		}
 
-		// a client that timed out is back on the vanilla local simulation; let its own scripted events run
+		// not mirroring: this player timed out or was never in shared mode, so let its own scripted events run
 		if (!Mirroring) return true;
 		SendEvent(key, source, ev, value);
 		return false;
 	}
 
 	private void SendEvent(ulong key, byte source, byte ev, float value) {
-		var writer = GetWriter(MPSteamworks.UserSteamId, MPSteamworks.Instance.HostSteamId, PacketType.WorldStateSync);
+		IDType owner = _ownerId != 0 ? _ownerId : MPSteamworks.Instance.HostSteamId;
+		if (owner == MPSteamworks.UserSteamId) return;
+		var writer = GetWriter(MPSteamworks.UserSteamId, owner, PacketType.WorldStateSync);
 		writer.Put(KIND_EVENT);
 		writer.Put(key);
 		writer.Put(source);
 		writer.Put(ev);
 		writer.Put(value);
-		MPSteamworks.Instance.SendToHost(writer, SendType.Reliable);
+		SteamId ownerId = owner;
+		MPSteamworks.Instance.SendToPeer(ownerId, writer, SendType.Reliable);
 	}
 
 	/// <summary>Applies an event from another player (or from a local automatic trigger).</summary>
@@ -531,7 +624,7 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 	#region[Speed zones]
 
 	/// <summary>
-	/// Replaces the vanilla per-player speed zone check on the host: the zone affects the shared mass only when
+	/// Replaces the vanilla per-player speed zone check on the owner: the zone affects the shared mass only when
 	/// enough living players are inside (half of 2, 2/3 of 3, 3/4 of 4+), rounded up.
 	/// </summary>
 	public void ApplySpeedZone(UT_GooSpeedZone zone) {
@@ -546,8 +639,10 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 			alive++;
 			if (bounds.Contains(zone.transform.InverseTransformPoint(local.transform.position))) inside++;
 		}
-		foreach (var container in RPManager.Instance.Players.Values) {
+		foreach (var kvp in RPManager.Instance.Players) {
+			var container = kvp.Value;
 			if (container == null || container.IsDead || container.PlayerObject == null) continue;
+			if (IsSeparate(kvp.Key)) continue;
 			alive++;
 			if (bounds.Contains(zone.transform.InverseTransformPoint(container.PlayerObject.transform.position))) inside++;
 		}
@@ -559,9 +654,9 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 
 	#endregion
 
-	#region[Host simulation]
+	#region[Owner simulation]
 
-	/// <summary>Snapshot of the host floor around one Update, used by the patch.</summary>
+	/// <summary>Snapshot of the owner floor around one Update, used by the patch.</summary>
 	public struct HostFrame {
 		public bool Valid;
 		public bool Client;
@@ -570,7 +665,7 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 		public float Y0;
 	}
 
-	/// <summary>Called before the host's DEN_DeathFloor.Update: patches team inputs into it.</summary>
+	/// <summary>Called before the owner's DEN_DeathFloor.Update: patches team inputs into it.</summary>
 	public HostFrame BeginHost(DEN_DeathFloor floor) {
 		var frame = new HostFrame { Speed0 = floor.speed };
 		try {
@@ -597,7 +692,7 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 		return frame;
 	}
 
-	/// <summary>Called after the host's DEN_DeathFloor.Update: fixes the rubberband distance and captures the state.</summary>
+	/// <summary>Called after the owner's DEN_DeathFloor.Update: fixes the rubberband distance and captures the state.</summary>
 	public void EndHost(DEN_DeathFloor floor, in HostFrame frame) {
 		if (!frame.Valid) return;
 		try {
@@ -614,7 +709,7 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 		}
 	}
 
-	/// <summary>Restores the host floor fields changed for the patched Update.</summary>
+	/// <summary>Restores the owner floor fields changed for the patched Update.</summary>
 	public void EndHostCleanup(DEN_DeathFloor floor, in HostFrame frame) {
 		if (frame.Valid) floor.playerEaseHeight = frame.Ease;
 		InMassUpdate = false;
@@ -675,10 +770,13 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 		foreach (var kvp in RPManager.Instance.Players) {
 			var container = kvp.Value;
 			if (container == null || !container.IsModelReady || container.IsDead || container.PlayerObject == null) continue;
+			bool fresh = _progress.TryGetValue(kvp.Key, out var report) && Time.unscaledTime - report.Time <= PROGRESS_STALE;
+			// a player on a shortcut is in another coordinate frame and does not take part in the shared mass
+			if (fresh && report.Separate) continue;
 			Vector3 pos = container.PlayerObject.transform.position;
 			float travel;
 			int ordinal;
-			if (_progress.TryGetValue(kvp.Key, out var report) && Time.unscaledTime - report.Time <= PROGRESS_STALE) {
+			if (fresh) {
 				travel = report.Travel;
 				ordinal = report.Ordinal;
 			} else {
@@ -760,6 +858,12 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 		return player != null ? OrdinalAt(player.transform.position) : -1;
 	}
 
+	/// <summary>True if a fresh progress report says this player is on a shortcut in another coordinate frame.</summary>
+	private bool IsSeparate(IDType id) =>
+		_progress.TryGetValue(id, out var report)
+		&& Time.unscaledTime - report.Time <= PROGRESS_STALE
+		&& report.Separate;
+
 	/// <summary>Effective team value of a mass buff: sum over living players / (N / 2).</summary>
 	public float EffectiveBuff(string id, float localValue) {
 		if (id != "massResist" && id != "massSpeedMult" && id != "massSlow") return localValue;
@@ -767,6 +871,7 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 		float sum = local != null && !local.IsDead() ? localValue : 0f;
 		foreach (var kvp in _progress) {
 			if (Time.unscaledTime - kvp.Value.Time > PROGRESS_STALE) continue;
+			if (kvp.Value.Separate) continue;
 			if (!RPManager.Instance.Players.TryGetValue(kvp.Key, out var container)
 				|| container == null || container.IsDead) continue;
 			sum += id switch {
@@ -789,7 +894,7 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 		try {
 			ApplyState(floor);
 			floor.speed = 0f;
-			// the host owns the wake state; force it true for this frame so a lagging state packet cannot
+			// the owner owns the wake state; force it true for this frame so a lagging state packet cannot
 			// replay the wake roar every frame (the real value is restored by ApplyState in EndClient)
 			HasStartedRef(floor) = true;
 			return true;
@@ -851,7 +956,7 @@ public static class Patch_MassSync_Update {
 	private static bool Prefix(DEN_DeathFloor __instance, ref MassSync.HostFrame __state) {
 		try {
 			if (!MassSync.Active || DEN_DeathFloor.instance != __instance) return true;
-			if (MPSteamworks.IsHost) {
+			if (MassSync.IsOwner) {
 				__state = MassSync.Instance.BeginHost(__instance);
 				return true;
 			}
@@ -870,7 +975,7 @@ public static class Patch_MassSync_Update {
 	private static void Postfix(DEN_DeathFloor __instance, MassSync.HostFrame __state) {
 		try {
 			if (!MassSync.Active || DEN_DeathFloor.instance != __instance) return;
-			if (MPSteamworks.IsHost) {
+			if (__state.Valid) {
 				MassSync.Instance.EndHost(__instance, __state);
 			} else if (__state.Client) {
 				MassSync.Instance.EndClient(__instance, __state.Speed0);
@@ -882,7 +987,7 @@ public static class Patch_MassSync_Update {
 
 	private static Exception? Finalizer(Exception? __exception, DEN_DeathFloor __instance, MassSync.HostFrame __state) {
 		try {
-			if (MPSteamworks.IsHost) MassSync.Instance.EndHostCleanup(__instance, __state);
+			if (__state.Valid) MassSync.Instance.EndHostCleanup(__instance, __state);
 			else MassSync.InMassUpdate = false;
 		} catch { /* keep the original exception */ }
 		return __exception;
@@ -936,7 +1041,7 @@ public static class Patch_MassSync_LoadDataFromSave {
 	}
 }
 
-// A client's local mass changes are dropped while it mirrors the host; scripted events are forwarded by the
+// A non-owner's local mass changes are dropped while it mirrors the owner; scripted events are forwarded by the
 // UT_GooController patch instead. Direct calls run again once the client falls back to local simulation.
 [HarmonyPatch]
 public static class Patch_MassSync_ClientMutators {
@@ -1016,15 +1121,17 @@ public static class Patch_MassSync_GooTrigger {
 	}
 }
 
-// Vanilla speed zones are per-player; in shared mode the host applies them for the team.
+// Vanilla speed zones are per-player; in shared mode the mass owner applies them for the team.
 [HarmonyPatch(typeof(UT_GooSpeedZone), "Update")]
 public static class Patch_MassSync_SpeedZone {
 	private static bool Prefix(UT_GooSpeedZone __instance) {
 		try {
 			if (!MassSync.Active) return true;
-			if (!MPSteamworks.IsHost) return !MassSync.Mirroring;
-			MassSync.Instance.ApplySpeedZone(__instance);
-			return false;
+			if (MassSync.IsOwner) {
+				MassSync.Instance.ApplySpeedZone(__instance);
+				return false;
+			}
+			return !MassSync.Mirroring;
 		} catch (Exception ex) {
 			MPMain.LogError($"[MassSync] speed zone: {ex}");
 			return true;
