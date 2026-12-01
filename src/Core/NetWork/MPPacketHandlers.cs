@@ -88,7 +88,8 @@ public class MPPacketHandlers {
 	/// </summary>
 	[MPPacketHandler(PacketType.WorldStateSync)]
 	private static void HandleWorldStateSync(IDType senderId, DataReader reader) {
-
+		if (senderId == MPSteamworks.UserSteamId) return;
+		MassSync.Instance.HandlePacket(senderId, reader);
 	}
 
 	/// <summary>

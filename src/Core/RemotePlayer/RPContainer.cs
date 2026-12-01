@@ -48,6 +48,7 @@ public class RPContainer {
 	#endregion
 
 	// 死亡后0.5秒内不接受更新, 避免瞬移和动画冲突
+	public bool IsDead => _isDead;
 	private bool _isDead = false;
 	private TickTimer _deathTick = new TickTimer(0.5f);
 

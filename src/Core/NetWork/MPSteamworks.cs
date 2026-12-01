@@ -1114,6 +1114,7 @@ public class MPSteamworks : MonoSingleton<MPSteamworks>, ISocketManager {
 		dict[MPKeys.ALLOW_CHEATS] = MPConfig.AllowCheats.ToString();
 		dict[MPKeys.ENEMY_SYNC] = MPConfig.EnemySync.ToString();
 		dict[WKMPMod.World.SeedSplit.LOBBY_FLAG] = "1";
+		dict[WKMPMod.World.MassSync.LOBBY_FLAG] = "1";
 		// 伤害倍率
 		dict[MPKeys.DAMAGE_CONFIG] = JsonConvert.SerializeObject(MPCore.damageRules.FloatFieldValues);
 		// 队伍规则配置
