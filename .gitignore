@@ -379,4 +379,5 @@ lib/*
 # 我用来存放他人代码和工具的位置
 temp/
 
-LocalPaths.propsdist/
+LocalPaths.props
+dist/
