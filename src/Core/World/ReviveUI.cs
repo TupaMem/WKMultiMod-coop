@@ -99,9 +99,25 @@ public static class ReviveUI {
 			var files = BuildFiles();
 			if (folder.file != null) folder.file.fileInfo.children = files;
 			folder.CreateFiles(files);
+			LayoutIcons(files);
 			folder.UpdateInfoText();
 		} catch (Exception ex) {
 			MPMain.LogError($"[GhostSync] revive folder refresh: {ex}");
+		}
+	}
+
+	/// <summary>Icons in a grid from the top-left corner of the folder window.</summary>
+	private static void LayoutIcons(List<OS_Filesystem.FileInfo> files) {
+		const float cell = 110f, margin = 20f;
+		const int columns = 4;
+		for (int i = 0; i < files.Count; i++) {
+			var rt = files[i].fileObject != null ? files[i].fileObject.GetComponent<RectTransform>() : null;
+			if (rt == null) continue;
+			rt.anchorMin = new Vector2(0f, 1f);
+			rt.anchorMax = new Vector2(0f, 1f);
+			rt.pivot = new Vector2(0f, 1f);
+			rt.anchoredPosition = new Vector2(margin + (i % columns) * cell, -margin - (i / columns) * cell);
+			files[i].position = rt.anchoredPosition;
 		}
 	}
 
@@ -142,12 +158,16 @@ public static class ReviveUI {
 			if (folder?.data == null || !folder.data.EndsWith(":perk")) return;
 
 			var src = page.purchaseButton.gameObject;
-			var go = UnityEngine.Object.Instantiate(src, src.transform.parent);
+			// top-left corner of the perk page window, clear of PURCHASE / REROLL
+			var go = UnityEngine.Object.Instantiate(src, page.transform);
 			go.name = "MP_ReviveButton";
 			var rt = go.GetComponent<RectTransform>();
-			var srcRt = src.GetComponent<RectTransform>();
-			if (rt != null && srcRt != null) {
-				rt.anchoredPosition = srcRt.anchoredPosition + new Vector2(0f, -55f);
+			if (rt != null) {
+				rt.anchorMin = new Vector2(0f, 1f);
+				rt.anchorMax = new Vector2(0f, 1f);
+				rt.pivot = new Vector2(0f, 1f);
+				rt.anchoredPosition = new Vector2(12f, -12f);
+				rt.localScale = Vector3.one * 0.7f;
 			}
 
 			var old = go.GetComponent<Button>();
@@ -176,7 +196,7 @@ public static class ReviveUI {
 		foreach (var id in GhostSync.GhostIds) {
 			files.Add(new OS_Filesystem.FileInfo {
 				type = OS_Filesystem.FileInfo.fileType.data,
-				name = GhostSync.NameOf(id),
+				name = $"{GhostSync.NameOf(id)} ({GhostSync.PriceFor(id)})",
 				data = GHOST_PREFIX + id,
 				useCustomFiletype = false,
 				position = new Vector2(0f, -30f * files.Count),
@@ -197,7 +217,7 @@ public static class ReviveUI {
 			Show(os, "Revival is not available in this mode.");
 			return true;
 		}
-		int price = GhostSync.Price;
+		int price = GhostSync.PriceFor(id);
 		if (CL_GameManager.GetRoaches() < price) {
 			Show(os, $"Not enough roaches. Revival costs {price}.");
 			return true;

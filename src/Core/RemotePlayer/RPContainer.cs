@@ -405,6 +405,14 @@ public class RPContainer {
 	}
 
 	/// <summary>
+	/// Co-op revive: the player is alive again right away (do not wait for its next position packet).
+	/// </summary>
+	public void HandleRevive() {
+		_isDead = false;
+		if (PlayerObject != null) PlayerObject.SetActive(true);
+	}
+
+	/// <summary>
 	/// 处理玩家造成的伤害
 	/// </summary>
 	public void HandleDamage(Damageable.DamageInfo damageInfo) {

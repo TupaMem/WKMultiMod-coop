@@ -20,6 +20,10 @@ public class GhostCamera : MonoBehaviour {
 	private float _pitch;
 	private IDType _lastTarget;
 	private Vector3 _pivot;
+	// the camera root pose before the ghost took it over; restored on revive
+	private Vector3 _savedLocalPos;
+	private Quaternion _savedLocalRot;
+	private bool _saved;
 
 	private readonly List<IDType> _targets = new();
 	private int _index;
@@ -33,6 +37,11 @@ public class GhostCamera : MonoBehaviour {
 			var go = new GameObject("MP Ghost Camera");
 			_instance = go.AddComponent<GhostCamera>();
 			_instance._local = local;
+			if (local.camRoot != null) {
+				_instance._savedLocalPos = local.camRoot.transform.localPosition;
+				_instance._savedLocalRot = local.camRoot.transform.localRotation;
+				_instance._saved = true;
+			}
 
 			float eye = local.mainCamTarget != null ? local.mainCamTarget.localPosition.y : 1.6f;
 			_instance._eye = Mathf.Clamp(eye > 0.05f ? eye : 1.6f, 0.2f, 3f);
@@ -53,6 +62,12 @@ public class GhostCamera : MonoBehaviour {
 	public static void Stop() {
 		try {
 			if (_instance == null) return;
+			// give the camera back to the player exactly as it was before death, or the controls point elsewhere
+			var local = _instance._local;
+			if (_instance._saved && local != null && local.camRoot != null) {
+				local.camRoot.transform.localPosition = _instance._savedLocalPos;
+				local.camRoot.transform.localRotation = _instance._savedLocalRot;
+			}
 			UnityEngine.Object.Destroy(_instance.gameObject);
 		} catch {
 			// ignore

@@ -138,12 +138,19 @@ public class GhostSync : Singleton<GhostSync>, ISyncModule {
 
 	public static int GhostCount => Instance._ghosts.Count;
 
-	/// <summary>Revive price for the local player as the reviver: 10 x its team's deaths, capped at 99.</summary>
-	public static int Price => PriceFor(MPSteamworks.UserSteamId);
+	/// <summary>Cheapest revive among the current ghosts (perk page button label).</summary>
+	public static int Price {
+		get {
+			int best = int.MaxValue;
+			foreach (var id in Instance._ghosts) best = Math.Min(best, PriceFor(id));
+			return best == int.MaxValue ? 0 : best;
+		}
+	}
 
-	public static int PriceFor(IDType reviver) {
-		Instance._deaths.TryGetValue(CoopTeams.KeyOf(reviver), out int deaths);
-		return Mathf.Min(99, deaths * 10);
+	/// <summary>Revive price of a ghost: 10 x deaths of the ghost's team (solo: its own deaths), capped at 99.</summary>
+	public static int PriceFor(IDType ghost) {
+		Instance._deaths.TryGetValue(CoopTeams.KeyOf(ghost), out int deaths);
+		return Mathf.Min(99, Math.Max(1, deaths) * 10);
 	}
 
 	/// <summary>The member left the run (finished or quit to the menu); it no longer counts as a living player.</summary>
@@ -186,7 +193,7 @@ public class GhostSync : Singleton<GhostSync>, ISyncModule {
 			if (!ReviveAvailable || !self._ghosts.Contains(target)) return false;
 			var local = ENT_Player.GetPlayer();
 			if (local == null || local.IsDead()) return false;
-			int price = Price;
+			int price = PriceFor(target);
 			if (CL_GameManager.GetRoaches() < price) return false;
 
 			Vector3 pos = local.transform.position;
@@ -678,7 +685,7 @@ public class GhostSync : Singleton<GhostSync>, ISyncModule {
 		if (_ghosts.Contains(requester)) return; // the dead cannot revive
 
 		// the requester checked its own wallet; it pays on KIND_REVIVE (team wallet or personal)
-		int price = PriceFor(requester);
+		int price = PriceFor(target);
 		_ghosts.Remove(target);
 		RecomputeAllDead();
 
@@ -702,6 +709,8 @@ public class GhostSync : Singleton<GhostSync>, ISyncModule {
 	private void ApplyRevive(IDType target, IDType requester, int price, Vector3 pos, float yaw, bool hasPos) {
 		bool wasGhost = _ghosts.Remove(target);
 		if (target == MPSteamworks.UserSteamId) LocalRevive(pos, yaw, hasPos);
+		// everyone stops treating the revived player as dead at once (door rule, shared mass, ghost camera)
+		else if (RPManager.Instance.Players.TryGetValue(target, out var container) && container != null) container.HandleRevive();
 		if (requester == MPSteamworks.UserSteamId) {
 			if (price > 0) CL_GameManager.AddRoaches(-price);
 			MPCore.SystemMessage($"Revived {NameOf(target)} for {price} roaches.",
@@ -788,8 +797,18 @@ public class GhostSync : Singleton<GhostSync>, ISyncModule {
 				data.LoadDataIntoPlayer(local, loadInventory: true, loadPerks: true, loadBuffs: true);
 			}
 			if (local.IsDead()) local.Revive();
+			// what the vanilla disk revive does after Revive(): clear the dead tag, unlock, drop the death view
+			local.GetTagger()?.RemoveTag("Dead");
+			local.dead = false;
+			local.UnLock();
 			local.SetGravityMult(1f);
 			local.SetGravity(true);
+			try {
+				CL_UIManager.instance?.SetVignetteTarget("bloodied", 0f);
+				if (CL_UIManager.instance != null) AccessTools.Method(typeof(CL_UIManager), "ResetVignettes")?.Invoke(CL_UIManager.instance, null);
+			} catch (Exception ex) {
+				MPMain.LogError($"[GhostSync] revive vignettes: {ex}");
+			}
 		} catch (Exception ex) {
 			MPMain.LogError($"[GhostSync] local revive: {ex}");
 			try { if (local.IsDead()) local.Revive(); } catch { /* ignore */ }

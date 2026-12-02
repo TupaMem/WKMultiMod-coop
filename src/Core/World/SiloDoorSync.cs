@@ -174,6 +174,7 @@ public class SiloDoorSync : Singleton<SiloDoorSync>, ISyncModule {
 	private void TryClose(ulong key) {
 		if (!_passed.TryGetValue(key, out var crossed) || !_doorY.TryGetValue(key, out float doorY)) return;
 		if (!AllLivingPassed(crossed, doorY)) return;
+		LogCloseReasons(crossed, doorY);
 		_closed.Add(key);
 		CloseLocal(key);
 		var writer = GetWriter(MPSteamworks.UserSteamId, MPProtocol.BroadcastId, PacketType.WorldStateSync);
@@ -219,6 +220,22 @@ public class SiloDoorSync : Singleton<SiloDoorSync>, ISyncModule {
 			return false;
 		}
 		return true;
+	}
+
+	/// <summary>Why every member let the door close (diagnostics for the door rule).</summary>
+	private void LogCloseReasons(HashSet<IDType> crossed, float doorY) {
+		try {
+			var parts = new List<string>();
+			foreach (var id in MPSteamworks.Instance.MemberIDs) {
+				string why = crossed.Contains(id) ? "crossed"
+					: IsDead(id) ? "dead"
+					: GhostSync.IsOutOfRun(id) ? "out of run"
+					: id != MPSteamworks.UserSteamId && MassSync.Instance.IsSeparate(id) ? "shortcut"
+					: "above/unknown";
+				parts.Add($"{id}:{why}");
+			}
+			MPMain.LogInfo($"[DoorSync] closing at y {doorY:0.#}: {string.Join(", ", parts)}");
+		} catch { /* diagnostics only */ }
 	}
 
 	private static bool IsDead(IDType id) {
