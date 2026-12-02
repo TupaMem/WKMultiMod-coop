@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text;
 using WKMPMod.Util;
+using WKMPMod.World;
 
 namespace WKMPMod.Core;
 
@@ -39,7 +40,9 @@ public static class InventoryManager {
 	/// </summary>
 	public static Dictionary<string, byte> GetDeathInventoryItems() {
 		CL_SaveManager.SaveState save = CL_SaveManager.GetMostRecentSaveStateByType(CL_SaveManager.SaveState.SaveType.disk);
-		if (save != null) {
+		// 幽灵复活会重放磁盘擦除: savewithdisk 物品会留在它身上, 不能再掉给队友一份
+		bool ghostRevive = save == null && GhostSync.LocalIsGhost && !CL_GameManager.IsIronKnuckle();
+		if (save != null || ghostRevive) {
 			if (ENT_Player.GetPlayer().HasPerk("Perk_AnomalousBonds"))
 				return new Dictionary<string, byte>();
 			else

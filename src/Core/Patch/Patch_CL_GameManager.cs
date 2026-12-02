@@ -39,6 +39,14 @@ public class Patch_CL_GameManager {
 	[HarmonyPatch(nameof(CL_GameManager.Die))]
 	[HarmonyPrefix]
 	public static bool Die(string type) {
+		bool ghost = false;
+		try {
+			// 幽灵判定必须先于死亡广播: 掉落清单按“复活后仍保留”过滤
+			var local = ENT_Player.GetPlayer();
+			if (local != null && !GhostSync.Instance.HandleLocalDeath(type, local)) ghost = true;
+		} catch (Exception ex) {
+			MPMain.LogError($"[GhostSync] death decision: {ex}");
+		}
 		try {
 			// 死亡切换发生前通知总线
 			if (MPCore.IsInLobby && !CL_GameManager.gMan.IsReviving()) {
@@ -49,13 +57,7 @@ public class Patch_CL_GameManager {
 		} catch (Exception ex) {
 			MPMain.LogError($"[{ex.GetType().Name}] {ex.Message}\n{ex.StackTrace}");
 		}
-		try {
-			var local = ENT_Player.GetPlayer();
-			if (local != null && !GhostSync.Instance.HandleLocalDeath(type, local)) return false;
-		} catch (Exception ex) {
-			MPMain.LogError($"[GhostSync] death decision: {ex}");
-		}
-		return true;
+		return !ghost;
 	}
 
 	public static void RestartHeightOffset() {
