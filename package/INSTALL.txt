@@ -1,0 +1,19 @@
+WKMultiMod co-op - installation / установка
+Original mod: WKMultiMod by Shen-X-L (https://github.com/Shen-X-L/WKMultiMod), MIT.
+Every player in a lobby needs the SAME build. / У всех игроков в лобби должна быть ОДНА И ТА ЖЕ сборка.
+
+FULL package (WKMultiMod-coop-<version>-full.zip) - nothing else to download:
+  1. Steam -> White Knuckle -> Manage -> Browse local files.
+  2. Extract the whole archive into that game folder (next to "White Knuckle.exe"), replace files.
+  3. Linux / Steam Deck (Proton): set launch options:  WINEDLLOVERRIDES="winhttp=n,b" %command%
+  4. Start the game from Steam. Remove an older "Simple Multi Player" plugin from BepInEx/plugins if you had one.
+
+Полный архив (…-full.zip) - больше ничего скачивать не нужно:
+  1. Steam -> White Knuckle -> Управление -> Просмотреть локальные файлы.
+  2. Распаковать весь архив в папку игры (рядом с "White Knuckle.exe") с заменой файлов.
+  3. Linux / Steam Deck (Proton): в параметрах запуска указать  WINEDLLOVERRIDES="winhttp=n,b" %command%
+  4. Запускать игру из Steam. Если стоял старый плагин "Simple Multi Player" в BepInEx/plugins - удалить его.
+
+r2modman package (WKMultiMod-coop-<version>-r2modman.zip):
+  r2modman -> Settings -> Import local mod -> choose the zip. Disable/remove "Simple_Multi_Player" in the same profile.
+  r2modman -> Settings -> Import local mod -> выбрать архив. Старый "Simple_Multi_Player" в профиле отключить/удалить.

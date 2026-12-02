@@ -1,0 +1,5 @@
+BepInEx 5 (BepInExPack 5.4.2305 for Unity Mono) with UnityDoorstop.
+BepInEx is licensed under LGPL-2.1: https://github.com/BepInEx/BepInEx/blob/master/LICENSE
+UnityDoorstop is licensed under LGPL-2.1: https://github.com/NeighTools/UnityDoorstop
+HarmonyX is licensed under MIT: https://github.com/BepInEx/HarmonyX
+These files are redistributed unmodified so the co-op build can be installed without other downloads.

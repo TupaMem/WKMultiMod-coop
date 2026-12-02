@@ -23,13 +23,24 @@ Design (Russian): [docs/design-ru.md](docs/design-ru.md).
 ## Install
 
 Every player in a lobby needs the **same build** (the lobby compares the mod version).
+Download from [Releases](../../releases) - the original mod is **not** needed:
 
-1. Install the original mod (Simple Multi Player) with r2modman / Thunderstore, or install BepInEx manually.
-2. Download `WKMultiMod-coop-<version>.zip` from [Releases](../../releases).
-3. Extract it over the mod folder:
-   `<r2modman profile>/BepInEx/plugins/WK_Simple_Multi-Simple_Multi_Player/`
-   (manual BepInEx: `<game>/BepInEx/plugins/MP/`), replacing the files.
-4. Do not press "Update" for the mod in r2modman: it would restore the original version.
+- **`WKMultiMod-coop-<version>-full.zip`** - everything (BepInEx + the mod). Extract into the game folder
+  (Steam -> White Knuckle -> Manage -> Browse local files, next to `White Knuckle.exe`), replace files, start from
+  Steam. Linux / Steam Deck (Proton): launch options `WINEDLLOVERRIDES="winhttp=n,b" %command%`.
+- **`WKMultiMod-coop-<version>-r2modman.zip`** - for r2modman: Settings -> Import local mod. Disable the original
+  Simple_Multi_Player in that profile.
+
+Details (EN/RU): [package/INSTALL.txt](package/INSTALL.txt).
+
+## Build from source
+
+- .NET SDK 10 (C# 14). Copy `src/Core/LocalPaths.props.example` and `src/Shared/LocalPaths.props.example` to
+  `LocalPaths.props` and set `GamePath` to a folder that has `White Knuckle_Data/Managed` (game DLLs) and
+  `BepInEx/core` (`package/bepinex/BepInEx/core` works).
+- `dotnet build src/Core/WKMultiPlayerMod.csproj -c Release`
+- `python3 tools/package.py bin/Release dist` builds both release archives from the build output plus
+  `package/` (mod assets, BepInEx pack, manifest).
 
 ---
 
