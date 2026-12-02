@@ -92,6 +92,8 @@ public class GhostSync : Singleton<GhostSync>, ISyncModule {
 	// a ghost left alone in a shortcut reloads the run on the main route; its death save survives the reload
 	private static ENT_Player.SaveData? _carriedSave;
 	private static bool _reloadingFromShortcut;
+	// a revive that waits for the main-route reload (the ghost's world was a shortcut frame)
+	private static (Vector3 pos, float yaw, bool hasPos)? _pendingRevive;
 	private float _shortcutEmptySince = -1f;
 	private const float SHORTCUT_EMPTY_DELAY = 3f;
 
@@ -362,6 +364,24 @@ public class GhostSync : Singleton<GhostSync>, ISyncModule {
 		MPGameModeManager.LoadGameMode(data, resetEpochs: false);
 	}
 
+	/// <summary>
+	/// The revive point is in another coordinate frame than this ghost's world (it died on a shortcut, the station is on
+	/// the main route): reload the run on the main route first, then revive there.
+	/// </summary>
+	private void ReloadThenRevive(Vector3 pos, float yaw) {
+		var data = MPGameModeManager.CurrentData;
+		if (data == null) {
+			LocalRevive(pos, yaw, true);
+			return;
+		}
+		_pendingRevive = (pos, yaw, true);
+		_carriedSave = _localSave;
+		_reloadingFromShortcut = true;
+		PendingLateJoin = true;
+		MPMain.LogInfo("[GhostSync] revive point is on the main route, reloading this ghost onto it first");
+		MPGameModeManager.LoadGameMode(data, resetEpochs: false);
+	}
+
 	private void UpdateLateJoin() {
 		if (!MPCore.CanSync || CL_GameManager.gMan == null) return;
 		var local = ENT_Player.GetPlayer();
@@ -384,6 +404,12 @@ public class GhostSync : Singleton<GhostSync>, ISyncModule {
 			_reloadingFromShortcut = false;
 			_localSave = _carriedSave;
 			_carriedSave = null;
+			if (_pendingRevive is var (rPos, rYaw, rHas)) {
+				_pendingRevive = null;
+				LocalRevive(rPos, rYaw, rHas);
+				MPMain.LogInfo("[GhostSync] reloaded on the main route and revived");
+				return;
+			}
 			try { local.Kill("", null); } catch (Exception ex) { MPMain.LogError($"[GhostSync] shortcut reload kill: {ex}"); }
 			GhostCamera.Begin(local);
 			ReviveUI.Refresh();
@@ -708,7 +734,12 @@ public class GhostSync : Singleton<GhostSync>, ISyncModule {
 
 	private void ApplyRevive(IDType target, IDType requester, int price, Vector3 pos, float yaw, bool hasPos) {
 		bool wasGhost = _ghosts.Remove(target);
-		if (target == MPSteamworks.UserSteamId) LocalRevive(pos, yaw, hasPos);
+		if (target == MPSteamworks.UserSteamId) {
+			bool localSeparate = MassSync.LocalOwnership || _localGhostSeparate;
+			bool requesterSeparate = requester != MPSteamworks.UserSteamId && MassSync.Instance.IsSeparate(requester);
+			if (hasPos && localSeparate != requesterSeparate) ReloadThenRevive(pos, yaw);
+			else LocalRevive(pos, yaw, hasPos);
+		}
 		// everyone stops treating the revived player as dead at once (door rule, shared mass, ghost camera)
 		else if (RPManager.Instance.Players.TryGetValue(target, out var container) && container != null) container.HandleRevive();
 		if (requester == MPSteamworks.UserSteamId) {

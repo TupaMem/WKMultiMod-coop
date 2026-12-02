@@ -23,7 +23,13 @@ public class GhostCamera : MonoBehaviour {
 	// the camera root pose before the ghost took it over; restored on revive
 	private Vector3 _savedLocalPos;
 	private Quaternion _savedLocalRot;
+	private Vector3 _savedCamPos;
+	private Quaternion _savedCamRot;
+	private Vector3 _savedCamTransformPos;
+	private Quaternion _savedCamTransformRot;
 	private bool _saved;
+	private float _bodyMoveTime;
+	private const float BODY_FOLLOW_DISTANCE = 12f;
 
 	private readonly List<IDType> _targets = new();
 	private int _index;
@@ -40,15 +46,25 @@ public class GhostCamera : MonoBehaviour {
 			if (local.camRoot != null) {
 				_instance._savedLocalPos = local.camRoot.transform.localPosition;
 				_instance._savedLocalRot = local.camRoot.transform.localRotation;
+				if (local.cam != null) {
+					_instance._savedCamPos = local.cam.transform.localPosition;
+					_instance._savedCamRot = local.cam.transform.localRotation;
+				}
+				if (local.camTransform != null) {
+					_instance._savedCamTransformPos = local.camTransform.localPosition;
+					_instance._savedCamTransformRot = local.camTransform.localRotation;
+				}
 				_instance._saved = true;
 			}
 
 			float eye = local.mainCamTarget != null ? local.mainCamTarget.localPosition.y : 1.6f;
 			_instance._eye = Mathf.Clamp(eye > 0.05f ? eye : 1.6f, 0.2f, 3f);
 
-			var rootRot = local.camRoot != null ? local.camRoot.transform.eulerAngles : local.transform.eulerAngles;
-			_instance._yaw = rootRot.y;
-			float pitch = local.camTransform != null ? local.camTransform.localEulerAngles.x : 0f;
+			// start from where the camera actually looks; the death view may roll it, so read the world rotation
+			var look = local.cam != null ? local.cam.transform.eulerAngles
+				: local.camRoot != null ? local.camRoot.transform.eulerAngles : local.transform.eulerAngles;
+			_instance._yaw = look.y;
+			float pitch = look.x;
 			if (pitch > 180f) pitch -= 360f;
 			_instance._pitch = Mathf.Clamp(pitch, -80f, 80f);
 			_instance._retargetTime = 0f;
@@ -67,6 +83,14 @@ public class GhostCamera : MonoBehaviour {
 			if (_instance._saved && local != null && local.camRoot != null) {
 				local.camRoot.transform.localPosition = _instance._savedLocalPos;
 				local.camRoot.transform.localRotation = _instance._savedLocalRot;
+				if (local.cam != null) {
+					local.cam.transform.localPosition = _instance._savedCamPos;
+					local.cam.transform.localRotation = _instance._savedCamRot;
+				}
+				if (local.camTransform != null) {
+					local.camTransform.localPosition = _instance._savedCamTransformPos;
+					local.camTransform.localRotation = _instance._savedCamTransformRot;
+				}
 			}
 			UnityEngine.Object.Destroy(_instance.gameObject);
 		} catch {
@@ -144,8 +168,19 @@ public class GhostCamera : MonoBehaviour {
 				if (hit.collider.GetComponentInParent<ENT_Player>() != null) continue;
 				if (hit.distance < distance) distance = hit.distance;
 			}
-			local.camRoot.transform.position = _pivot + back * Mathf.Max(0f, distance - 0.05f);
-			local.camRoot.transform.rotation = rotation;
+			Vector3 camPos = _pivot + back * Mathf.Max(0f, distance - 0.05f);
+			local.camRoot.transform.SetPositionAndRotation(camPos, rotation);
+			// drive the camera itself in world space: the camera children keep the dead view's tilt/roll
+			if (local.camTransform != null) local.camTransform.SetPositionAndRotation(camPos, rotation);
+			if (local.cam != null) local.cam.transform.SetPositionAndRotation(camPos, rotation);
+
+			// the world streams levels around the local player: carry the (dead, collider-less) body along with the
+			// watched player so the ghost sees loaded tiles there
+			if (Time.unscaledTime >= _bodyMoveTime) {
+				_bodyMoveTime = Time.unscaledTime + 0.5f;
+				Vector3 body = container.PlayerObject.transform.position;
+				if (Vector3.Distance(local.transform.position, body) > BODY_FOLLOW_DISTANCE) local.transform.position = body;
+			}
 		} catch (Exception ex) {
 			MPMain.LogError($"[GhostSync] ghost camera late update: {ex}");
 		}

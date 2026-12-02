@@ -147,7 +147,7 @@ public partial class TeamRule {
 public readonly partial struct FlattenedRule {
 	// 保底安全对象
 	public static readonly FlattenedRule defaultSafeRule = new FlattenedRule(
-		(ulong)(RuleType.Hang | RuleType.TagShow | RuleType.SyncDropItem)
+		(ulong)(RuleType.Hang | RuleType.TagShow | RuleType.SyncDropItem | RuleType.SyncSceneItem)
 	);
 
 	private readonly ulong _data;

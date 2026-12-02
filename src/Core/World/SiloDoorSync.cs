@@ -103,7 +103,8 @@ public class SiloDoorSync : Singleton<SiloDoorSync>, ISyncModule {
 				return true; // run the original SetSpeed(3) on the local phantom mass
 			}
 			if (zone.name != CLOSE_TRIGGER) return true;
-			if (zone.transform.parent == null || zone.transform.parent.GetComponent<UT_GooDoorBreak>() == null) return true;
+			// SiloDoor variants and Door_Silo_Large: a "Close Trigger" under an animated door
+			if (zone.transform.parent == null || zone.transform.parent.GetComponent<UT_SimpleAnimatorController>() == null) return true;
 			// a remote model or a ghost must not close this client's door
 			if (!local || player.IsDead()) return false;
 			Instance.ReportCrossing(zone);
@@ -247,12 +248,11 @@ public class SiloDoorSync : Singleton<SiloDoorSync>, ISyncModule {
 	}
 
 	private static void CloseLocal(ulong key) {
-		foreach (var door in UnityEngine.Object.FindObjectsOfType<UT_GooDoorBreak>()) {
-			var trigger = door.transform.Find(CLOSE_TRIGGER);
-			if (trigger == null) continue;
-			if (MPUtil.Hash64(MPUtil.BuildFullPath(trigger)) != key) continue;
+		foreach (var trigger in UnityEngine.Object.FindObjectsOfType<UT_TriggerZone>(true)) {
+			if (trigger == null || trigger.name != CLOSE_TRIGGER || trigger.transform.parent == null) continue;
+			if (MPUtil.Hash64(MPUtil.BuildFullPath(trigger.transform)) != key) continue;
 			// the original close animation; its close-end event enables the failure trigger below
-			door.GetComponent<UT_SimpleAnimatorController>()?.SetAnimatorBool("close:true");
+			trigger.transform.parent.GetComponent<UT_SimpleAnimatorController>()?.SetAnimatorBool("close:true");
 		}
 	}
 

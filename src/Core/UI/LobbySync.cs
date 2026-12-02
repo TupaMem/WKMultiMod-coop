@@ -104,9 +104,7 @@ public class LobbySync : MonoSingleton<LobbySync> {
 
 		// the panel is destroyed together with the main-menu scene
 		if (_panel == null || _panel.gameObject == null) {
-			UiOpen = false;
-			ActivePanel = null;
-			_panel = null;
+			CloseUi();
 			return;
 		}
 
@@ -455,7 +453,6 @@ public class LobbySync : MonoSingleton<LobbySync> {
 		HideMultiPlay(_panel, false);
 		_leaveConfirmOpen = false;
 		_cardRow = null;
-		_buttonRow = null;
 		UiOpen = false;
 		ActivePanel = null;
 		_panel = null;
@@ -585,9 +582,8 @@ public class LobbySync : MonoSingleton<LobbySync> {
 
 	#region[Avatars]
 
-	private const float CARD_WIDTH = 84f;
-	private const float CARD_HEIGHT = 118f;
-	private const float BUTTON_SCALE = 0.7f;
+	private const float CARD_WIDTH = 240f;
+	private const float CARD_HEIGHT = 64f;
 
 	// optimistic UI: the lobby / member data round-trip through Steam takes a moment
 	private string? _pendingMode;
@@ -597,26 +593,27 @@ public class LobbySync : MonoSingleton<LobbySync> {
 	private const float PENDING_TIMEOUT = 3f;
 
 	/// <summary>
-	/// Player cards and the mode / team buttons live in the top-left corner of the gamemode screen; the bottom row
-	/// keeps only the original PLAY / BACK.
+	/// Player list: a vertical column in the top-left corner of the screen. Mode / team buttons sit in the bottom row
+	/// next to PLAY / BACK.
 	/// </summary>
 	private void BuildAvatarRow(UI_GamemodeScreen_Panel panel) {
 		var tab = panel.transform.Find("Pages/Gamemode_NewGame_Screen/Tab Selection Hor");
-		var page = panel.transform.Find("Pages/Gamemode_NewGame_Screen") as RectTransform;
-		if (tab == null || page == null) return;
+		var canvas = panel.GetComponentInParent<Canvas>()?.rootCanvas;
+		if (tab == null || canvas == null) return;
 
-		if (_avatarRoot == null || _avatarRoot.transform.parent != page) {
+		if (_avatarRoot == null || _avatarRoot.transform.parent != canvas.transform) {
 			if (_avatarRoot != null) Destroy(_avatarRoot);
 			_avatars.Clear();
 
 			_avatarRoot = new GameObject("MP Lobby Players",
 				typeof(RectTransform), typeof(VerticalLayoutGroup), typeof(ContentSizeFitter));
-			_avatarRoot.transform.SetParent(page, false);
+			_avatarRoot.transform.SetParent(canvas.transform, false);
+			_avatarRoot.transform.SetAsLastSibling();
 			var rect = (RectTransform)_avatarRoot.transform;
 			rect.anchorMin = new Vector2(0f, 1f);
 			rect.anchorMax = new Vector2(0f, 1f);
 			rect.pivot = new Vector2(0f, 1f);
-			rect.anchoredPosition = new Vector2(24f, -16f);
+			rect.anchoredPosition = new Vector2(16f, -16f);
 
 			var column = _avatarRoot.GetComponent<VerticalLayoutGroup>();
 			column.spacing = 6f;
@@ -628,15 +625,17 @@ public class LobbySync : MonoSingleton<LobbySync> {
 			var fitter = _avatarRoot.GetComponent<ContentSizeFitter>();
 			fitter.horizontalFit = ContentSizeFitter.FitMode.PreferredSize;
 			fitter.verticalFit = ContentSizeFitter.FitMode.PreferredSize;
-
-			_cardRow = NewRow("Cards", _avatarRoot.transform, CARD_HEIGHT);
-			_buttonRow = NewRow("Buttons", _avatarRoot.transform, 60f);
-			_modeButton = null;
-			_teamButton = null;
+			_cardRow = _avatarRoot;
 		}
 
-		if (_modeButton == null) _modeButton = CreateTextButton(tab, _buttonRow!, "MP Coop Mode", OnModeClicked);
-		if (_teamButton == null) _teamButton = CreateTextButton(tab, _buttonRow!, "MP Coop Team", OnTeamClicked);
+		if (_modeButton == null || _modeButton.transform.parent != tab) {
+			if (_modeButton != null) Destroy(_modeButton);
+			_modeButton = CreateTextButton(tab, "MP Coop Mode", OnModeClicked);
+		}
+		if (_teamButton == null || _teamButton.transform.parent != tab) {
+			if (_teamButton != null) Destroy(_teamButton);
+			_teamButton = CreateTextButton(tab, "MP Coop Team", OnTeamClicked);
+		}
 
 		HideMultiPlay(panel, true);
 		RefreshAvatars();
@@ -644,24 +643,6 @@ public class LobbySync : MonoSingleton<LobbySync> {
 	}
 
 	private GameObject? _cardRow;
-	private GameObject? _buttonRow;
-
-	private static GameObject NewRow(string name, Transform parent, float height) {
-		var row = new GameObject(name, typeof(RectTransform), typeof(HorizontalLayoutGroup), typeof(ContentSizeFitter));
-		row.transform.SetParent(parent, false);
-		var layout = row.GetComponent<HorizontalLayoutGroup>();
-		layout.spacing = 8f;
-		layout.childAlignment = TextAnchor.UpperLeft;
-		layout.childControlWidth = false;
-		layout.childControlHeight = false;
-		layout.childForceExpandWidth = false;
-		layout.childForceExpandHeight = false;
-		var fitter = row.GetComponent<ContentSizeFitter>();
-		fitter.horizontalFit = ContentSizeFitter.FitMode.PreferredSize;
-		fitter.verticalFit = ContentSizeFitter.FitMode.PreferredSize;
-		((RectTransform)row.transform).sizeDelta = new Vector2(0f, height);
-		return row;
-	}
 
 	/// <summary>The mod's MULTI PLAY button belongs to the single-player screen, not to the lobby.</summary>
 	private static void HideMultiPlay(UI_GamemodeScreen_Panel? panel, bool hide) {
@@ -675,11 +656,11 @@ public class LobbySync : MonoSingleton<LobbySync> {
 	}
 
 	/// <summary>A copy of the BACK button with its own click action (the original actions are stripped).</summary>
-	private GameObject? CreateTextButton(Transform tab, GameObject row, string name, UnityEngine.Events.UnityAction onClick) {
+	private GameObject? CreateTextButton(Transform tab, string name, UnityEngine.Events.UnityAction onClick) {
 		try {
 			var back = tab.Find("Back");
 			if (back == null) return null;
-			var go = Instantiate(back.gameObject, row.transform, false);
+			var go = Instantiate(back.gameObject, tab, false);
 			go.name = name;
 			foreach (var behaviour in go.GetComponentsInChildren<MonoBehaviour>(true)) {
 				if (behaviour == null) continue;
@@ -691,11 +672,7 @@ public class LobbySync : MonoSingleton<LobbySync> {
 			var button = go.GetComponent<Button>() ?? go.AddComponent<Button>();
 			button.onClick = new Button.ButtonClickedEvent();
 			button.onClick.AddListener(onClick);
-			go.transform.localScale = Vector3.one * BUTTON_SCALE;
-			var element = go.GetComponent<LayoutElement>() ?? go.AddComponent<LayoutElement>();
-			var size = ((RectTransform)back).rect.size;
-			element.preferredWidth = size.x * BUTTON_SCALE;
-			element.preferredHeight = size.y * BUTTON_SCALE;
+			go.transform.SetAsLastSibling();
 			return go;
 		} catch (Exception ex) {
 			MPMain.LogError($"[LobbySync] button {name}: {ex}");
@@ -839,10 +816,10 @@ public class LobbySync : MonoSingleton<LobbySync> {
 		var frameGo = new GameObject("Frame", typeof(RectTransform), typeof(Image), typeof(Button));
 		frameGo.transform.SetParent(go.transform, false);
 		var frameRect = (RectTransform)frameGo.transform;
-		frameRect.anchorMin = frameRect.anchorMax = new Vector2(0.5f, 1f);
-		frameRect.pivot = new Vector2(0.5f, 1f);
+		frameRect.anchorMin = frameRect.anchorMax = new Vector2(0f, 0.5f);
+		frameRect.pivot = new Vector2(0f, 0.5f);
 		frameRect.anchoredPosition = Vector2.zero;
-		frameRect.sizeDelta = new Vector2(72f, 72f);
+		frameRect.sizeDelta = new Vector2(64f, 64f);
 		var frame = frameGo.GetComponent<Image>();
 		frame.color = new Color(0.85f, 0.25f, 0.2f, 1f);
 		var button = frameGo.GetComponent<Button>();
@@ -870,14 +847,14 @@ public class LobbySync : MonoSingleton<LobbySync> {
 		badge.outlineWidth = 0.25f;
 		badge.outlineColor = Color.black;
 
-		var name = NewText("Name", go.transform, font, 15f, Color.white, TextAlignmentOptions.Top);
-		PlaceUnder((RectTransform)name.transform, -76f, 20f);
+		var name = NewText("Name", go.transform, font, 18f, Color.white, TextAlignmentOptions.Left);
+		PlaceRight((RectTransform)name.transform, 10f, 24f);
 		name.text = friend.Name;
 		name.enableWordWrapping = false;
 		name.overflowMode = TextOverflowModes.Ellipsis;
 
-		var status = NewText("Status", go.transform, font, 13f, Color.white, TextAlignmentOptions.Top);
-		PlaceUnder((RectTransform)status.transform, -96f, 18f);
+		var status = NewText("Status", go.transform, font, 15f, Color.white, TextAlignmentOptions.Left);
+		PlaceRight((RectTransform)status.transform, 36f, 20f);
 
 		return go;
 	}
@@ -894,12 +871,13 @@ public class LobbySync : MonoSingleton<LobbySync> {
 		return text;
 	}
 
-	private static void PlaceUnder(RectTransform rect, float y, float height) {
+	/// <summary>Text to the right of the 64 px avatar, <paramref name="top"/> px down from the card top.</summary>
+	private static void PlaceRight(RectTransform rect, float top, float height) {
 		rect.anchorMin = new Vector2(0f, 1f);
 		rect.anchorMax = new Vector2(1f, 1f);
-		rect.pivot = new Vector2(0.5f, 1f);
-		rect.anchoredPosition = new Vector2(0f, y);
-		rect.sizeDelta = new Vector2(0f, height);
+		rect.pivot = new Vector2(0f, 1f);
+		rect.offsetMin = new Vector2(74f, -top - height);
+		rect.offsetMax = new Vector2(0f, -top);
 	}
 
 	private IEnumerator LoadAvatar(Friend friend, UnityEngine.UI.Image picture) {

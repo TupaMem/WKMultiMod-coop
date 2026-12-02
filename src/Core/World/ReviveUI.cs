@@ -24,7 +24,7 @@ public static class ReviveUI {
 	private static OS_Folder? _openFolder;
 
 	/// <summary>Adds the revive folder to a rest room / station desktop.</summary>
-	public static void Initialize(OS_Filesystem fs) {
+	public static void Initialize(OS_Filesystem fs, OS_Manager? os = null) {
 		try {
 			if (fs?.desktop == null || fs.desktop.subFiles == null) return;
 
@@ -58,6 +58,7 @@ public static class ReviveUI {
 			};
 			info.children = BuildFiles();
 			fs.CreateFile(info, fs.desktop);
+			if (os != null) AddStationButton(os, fs);
 			MPMain.LogInfo($"[GhostSync] revive folder added to {fs.desktop.name}");
 		} catch (Exception ex) {
 			MPMain.LogError($"[GhostSync] revive folder init: {ex}");
@@ -147,45 +148,57 @@ public static class ReviveUI {
 		}
 	}
 
-	/// <summary>Adds the revive button to endless / chimney perk pages.</summary>
-	public static void AddPerkButton(App_PerkPage page) {
+	/// <summary>
+	/// Square revive button with the floppy icon on the station screen (top-left, under Exit), outside the perk
+	/// window. It opens the revive folder; shown only while there are ghosts.
+	/// </summary>
+	public static void AddStationButton(OS_Manager os, OS_Filesystem fs) {
 		try {
-			if (page == null || page.purchaseButton == null) return;
-			if (page.GetComponent<RevivePerkButton>() != null) return;
-			var fs = OS_Manager.activeComputer != null ? OS_Manager.activeComputer.GetFilesystem() : null;
-			if (fs?.desktop?.subFiles == null) return;
-			var folder = fs.desktop.subFiles.Find(f => f?.data != null && f.data.StartsWith(FOLDER_PREFIX));
-			if (folder?.data == null || !folder.data.EndsWith(":perk")) return;
+			var root = os.osRoot != null ? os.osRoot.transform : os.transform;
+			if (root.Find("MP_ReviveDisk") != null) return;
 
-			var src = page.purchaseButton.gameObject;
-			// top-left corner of the perk page window, clear of PURCHASE / REROLL
-			var go = UnityEngine.Object.Instantiate(src, page.transform);
-			go.name = "MP_ReviveButton";
-			var rt = go.GetComponent<RectTransform>();
-			if (rt != null) {
-				rt.anchorMin = new Vector2(0f, 1f);
-				rt.anchorMax = new Vector2(0f, 1f);
-				rt.pivot = new Vector2(0f, 1f);
-				rt.anchoredPosition = new Vector2(12f, -12f);
-				rt.localScale = Vector3.one * 0.7f;
-			}
+			var go = new GameObject("MP_ReviveDisk", typeof(RectTransform), typeof(Image), typeof(Button));
+			go.transform.SetParent(root, false);
+			var rt = (RectTransform)go.transform;
+			rt.anchorMin = rt.anchorMax = new Vector2(0f, 1f);
+			rt.pivot = new Vector2(0f, 1f);
+			rt.anchoredPosition = new Vector2(24f, -80f);
+			rt.sizeDelta = new Vector2(72f, 72f);
+			go.transform.SetAsLastSibling();
 
-			var old = go.GetComponent<Button>();
-			if (old != null) UnityEngine.Object.DestroyImmediate(old);
-			var button = go.AddComponent<Button>();
-			var image = go.GetComponent<Image>();
-			if (image != null) button.targetGraphic = image;
+			var background = go.GetComponent<Image>();
+			background.color = new Color(0f, 0f, 0f, 0.6f);
+			var button = go.GetComponent<Button>();
+			button.targetGraphic = background;
+			button.onClick.AddListener(OpenFolder);
 
-			var label = go.GetComponentInChildren<TMP_Text>(true);
-			if (label != null) {
-				label.text = "REVIVE";
-				label.color = Color.white;
-			}
+			var iconGo = new GameObject("Icon", typeof(RectTransform), typeof(Image));
+			iconGo.transform.SetParent(go.transform, false);
+			var iconRt = (RectTransform)iconGo.transform;
+			iconRt.anchorMin = Vector2.zero;
+			iconRt.anchorMax = Vector2.one;
+			iconRt.offsetMin = new Vector2(10f, 16f);
+			iconRt.offsetMax = new Vector2(-10f, -6f);
+			var icon = iconGo.GetComponent<Image>();
+			icon.sprite = fs.GetIcon("disk")?.icon;
+			icon.preserveAspect = true;
+			icon.raycastTarget = false;
 
-			var component = page.gameObject.AddComponent<RevivePerkButton>();
-			component.Setup(go);
-			button.onClick.AddListener(component.Open);
-			MPMain.LogInfo("[GhostSync] revive button added to the perk page");
+			var priceGo = new GameObject("Price", typeof(RectTransform), typeof(TextMeshProUGUI));
+			priceGo.transform.SetParent(go.transform, false);
+			var priceRt = (RectTransform)priceGo.transform;
+			priceRt.anchorMin = new Vector2(0f, 0f);
+			priceRt.anchorMax = new Vector2(1f, 0f);
+			priceRt.pivot = new Vector2(0.5f, 0f);
+			priceRt.anchoredPosition = new Vector2(0f, 2f);
+			priceRt.sizeDelta = new Vector2(0f, 16f);
+			var price = priceGo.GetComponent<TextMeshProUGUI>();
+			price.fontSize = 13f;
+			price.alignment = TextAlignmentOptions.Bottom;
+			price.raycastTarget = false;
+
+			go.AddComponent<RevivePerkButton>().Setup(go);
+			MPMain.LogInfo("[GhostSync] revive button added to the station screen");
 		} catch (Exception ex) {
 			MPMain.LogError($"[GhostSync] revive button: {ex}");
 		}
@@ -245,27 +258,30 @@ public static class ReviveUI {
 	}
 }
 
-/// <summary>Keeps the perk page revive button in sync with the ghost set.</summary>
+/// <summary>Keeps the station revive button in sync with the ghost set (hidden without ghosts).</summary>
 public class RevivePerkButton : MonoBehaviour {
-	private GameObject? _buttonGo;
 	private Button? _button;
 	private TMP_Text? _label;
+	private CanvasGroup? _group;
 
 	public void Setup(GameObject buttonGo) {
-		_buttonGo = buttonGo;
 		_button = buttonGo.GetComponent<Button>();
 		_label = buttonGo.GetComponentInChildren<TMP_Text>(true);
+		// hide through a canvas group: deactivating the object would also stop this Update
+		_group = buttonGo.GetComponent<CanvasGroup>() ?? buttonGo.AddComponent<CanvasGroup>();
 	}
 
 	private void Update() {
 		try {
-			bool show = GhostSync.GhostCount > 0;
-			if (_buttonGo != null && _buttonGo.activeSelf != show) _buttonGo.SetActive(show);
-			if (!show) return;
-			if (_label != null) _label.text = $"REVIVE ({GhostSync.Price})";
-			if (_button != null) {
-				_button.interactable = GhostSync.ReviveAvailable && CL_GameManager.GetRoaches() >= GhostSync.Price;
+			bool show = GhostSync.GhostCount > 0 && GhostSync.ReviveAvailable;
+			if (_group != null) {
+				_group.alpha = show ? 1f : 0f;
+				_group.blocksRaycasts = show;
+				_group.interactable = show;
 			}
+			if (!show) return;
+			if (_label != null) _label.text = GhostSync.Price.ToString();
+			if (_button != null) _button.interactable = CL_GameManager.GetRoaches() >= GhostSync.Price;
 		} catch (Exception ex) {
 			MPMain.LogError($"[GhostSync] revive button update: {ex}");
 		}
@@ -282,9 +298,9 @@ public class RevivePerkButton : MonoBehaviour {
 
 [HarmonyPatch(typeof(OS_Filesystem), nameof(OS_Filesystem.Initialize))]
 public static class Patch_ReviveUI_FilesystemInit {
-	private static void Postfix(OS_Filesystem __instance) {
+	private static void Postfix(OS_Filesystem __instance, OS_Manager o) {
 		try {
-			ReviveUI.Initialize(__instance);
+			ReviveUI.Initialize(__instance, o);
 		} catch (Exception ex) {
 			MPMain.LogError($"[GhostSync] filesystem init: {ex}");
 		}
@@ -316,13 +332,3 @@ public static class Patch_ReviveUI_OpenFile {
 	}
 }
 
-[HarmonyPatch(typeof(App_PerkPage), "Start")]
-public static class Patch_ReviveUI_PerkPage {
-	private static void Postfix(App_PerkPage __instance) {
-		try {
-			ReviveUI.AddPerkButton(__instance);
-		} catch (Exception ex) {
-			MPMain.LogError($"[GhostSync] perk page: {ex}");
-		}
-	}
-}

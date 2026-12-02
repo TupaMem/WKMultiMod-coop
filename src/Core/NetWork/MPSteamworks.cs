@@ -858,6 +858,12 @@ public class MPSteamworks : MonoSingleton<MPSteamworks>, ISocketManager {
 	/// 接收数据: 大厅数据更新<br/>
 	/// LobbyDataChanged总线订阅者: <see cref="MPCore.HandleLobbyDataChanged"/>
 	/// </summary>
+	private static Dictionary<string, string> ToKeyInsensitive(IEnumerable<KeyValuePair<string, string>> data) {
+		var dict = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+		foreach (var kv in data) dict[kv.Key] = kv.Value;
+		return dict;
+	}
+
 	public void HandleLobbyDataChanged(Lobby lobby) {
 		// 获取当前大厅真正的主机(Owner)
 		SteamId currentOwnerId = lobby.Owner.Id;
@@ -881,8 +887,9 @@ public class MPSteamworks : MonoSingleton<MPSteamworks>, ISocketManager {
 		}
 
 		MPMain.LogInfo(Localization.GetLog("MPSteamworks.LobbyDataChanged"));
-		var tempData = lobby.Data.ToDictionary(k => k.Key, v => v.Value);
-		var delta = new Dictionary<string, string>();
+		// Steam lobby keys are case-insensitive and may come back in another case ("Gamemode" for "gamemode")
+		var tempData = ToKeyInsensitive(lobby.Data);
+		var delta = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
 		foreach (var kv in tempData) {
 			// 如果旧数据里没有这个 Key, 或者 Value 变了
@@ -1261,7 +1268,7 @@ public class MPSteamworks : MonoSingleton<MPSteamworks>, ISocketManager {
 	/// </summary>
 	public void RefreshLobbyData() {
 		if (_currentLobby.Id.IsValid) {
-			LobbyData = _currentLobby.Data.ToDictionary(x => x.Key, x => x.Value);
+			LobbyData = ToKeyInsensitive(_currentLobby.Data);
 			EventBusNet.NotifyLobbyDataChanged(LobbyData);
 		}
 	}
