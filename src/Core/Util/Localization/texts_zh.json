@@ -575,7 +575,16 @@
     "ModeTeams": "MODE: TEAMS",
     "ModeSolo": "MODE: SOLO",
     "Team": "TEAM {0}",
-    "NoTeam": "NO TEAM"
+    "NoTeam": "NO TEAM",
+    "StatusReady": "READY",
+    "StatusNotReady": "NOT READY",
+    "BadgeHost": "HOST",
+    "BadgeTeam": "T{0}",
+    "LeaveConfirm": "Leave the lobby?",
+    "Stay": "Stay",
+    "Leave": "Leave",
+    "ReadyCount": "READY ({0}/{1})",
+    "NotReadyCount": "PLAYERS NOT READY ({0}/{1})"
   },
   "UI_Manager": {
     "ButtonTemplateNotFound": "[MP UI] 按钮模板 'Cosmetics' 未找到",

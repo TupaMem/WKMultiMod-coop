@@ -127,6 +127,7 @@ public class LobbySync : MonoSingleton<LobbySync> {
 
 		RefreshAvatars();
 		RefreshTeamButtons();
+		HideMultiPlay(_panel, true);
 		UpdatePlayButton();
 		UpdateMaxPlayersLabel();
 	}
@@ -272,7 +273,13 @@ public class LobbySync : MonoSingleton<LobbySync> {
 		_panel = panel;
 
 		if (!MPSteamworks.IsHost) ApplyHostSettings(data);
+		try {
+			MPSteamworks.Instance.SetMemberData(MPKeys.READY, _lateJoin ? "1" : "0");
+		} catch (Exception ex) {
+			MPMain.LogError($"[LobbySync] reset ready: {ex}");
+		}
 		AttachPanel(panel);
+		if (!MPSteamworks.IsHost) RefreshSettingsUi();
 		ReturningToLobby = false;
 	}
 
@@ -299,34 +306,61 @@ public class LobbySync : MonoSingleton<LobbySync> {
 		if (!UiOpen) return;
 		// a client promoted to host while still in the late-join lobby still has to enter the run
 		if (_lateJoin) JoinRunAsGhost();
-		else if (MPSteamworks.IsHost) HostStartRun();
-		else ToggleClientReady();
+		else if (MPSteamworks.IsHost && AllReady()) HostStartRun();
+		else ToggleReady();
 	}
 
 	/// <summary>BACK was pressed in the lobby panel.</summary>
 	public void HandleBack() {
-		if (!UiOpen) return;
-		LeaveLobby();
+		if (!UiOpen || _leaveConfirmOpen) return;
+		// BACK and Esc (the vanilla UI_CloseButtonOnBack clicks BACK) ask before leaving the lobby
+		var manager = CL_OverlayUIManager.instance?.messageManager;
+		if (manager == null) {
+			LeaveLobby();
+			return;
+		}
+		_leaveConfirmOpen = true;
+		manager.CreateMessage(new Message_Manager.Message_Packet {
+			type = "default",
+			message = Localization.Get("LobbySync.LeaveConfirm"),
+			closeText = Localization.Get("LobbySync.Stay"),
+			aText = Localization.Get("LobbySync.Leave"),
+			screenPos = Vector2.zero,
+			closeFunction = () => _leaveConfirmOpen = false,
+			optionAFunction = () => {
+				_leaveConfirmOpen = false;
+				LeaveLobby();
+			}
+		});
 	}
 
-	private void ToggleClientReady() {
-		if (MPSteamworks.IsHost) return;
+	private bool _leaveConfirmOpen;
+
+	private void ToggleReady() {
 		bool ready = MPSteamworks.Instance.GetMemberData(MPSteamworks.UserSteamId, MPKeys.READY) == "1";
 		MPSteamworks.Instance.SetMemberData(MPKeys.READY, ready ? "0" : "1");
 		UpdatePlayButton();
 		RefreshAvatars();
 	}
 
-	private bool AllClientsReady() {
+	/// <summary>Everybody, the host included, confirmed readiness.</summary>
+	private bool AllReady() {
+		var (ready, total) = ReadyCount();
+		return total > 0 && ready == total;
+	}
+
+	private (int ready, int total) ReadyCount() {
+		int ready = 0, total = 0;
 		foreach (var member in MPSteamworks.Instance.Members) {
-			if (member.Id == 0 || member.Id == MPSteamworks.UserSteamId) continue;
-			if (MPSteamworks.Instance.GetMemberData(member.Id.Value, MPKeys.READY) != "1") return false;
+			if (member.Id == 0) continue;
+			total++;
+			if (IsReady(member.Id.Value)) ready++;
 		}
-		return true;
+		return (ready, total);
 	}
 
 	private void HostStartRun() {
-		if (!MPSteamworks.IsHost || !InLobbyPhase || !AllClientsReady()) return;
+		if (!MPSteamworks.IsHost || !InLobbyPhase || !AllReady()) return;
 
 		var mode = _panel?.GetGamemode() ?? _mode;
 		if (mode == null) return;
@@ -418,6 +452,10 @@ public class LobbySync : MonoSingleton<LobbySync> {
 	}
 
 	private void CloseUi() {
+		HideMultiPlay(_panel, false);
+		_leaveConfirmOpen = false;
+		_cardRow = null;
+		_buttonRow = null;
 		UiOpen = false;
 		ActivePanel = null;
 		_panel = null;
@@ -490,7 +528,22 @@ public class LobbySync : MonoSingleton<LobbySync> {
 		if (!TryParseData(raw, out var data)) return;
 		ApplyHostSettings(data);
 		_panel.ModeSetup();
+		RefreshSettingsUi();
 		UpdatePlayButton();
+	}
+
+	/// <summary>
+	/// Vanilla refresh after a setting changes (what UI_GamemodeSetting.ToggleSetting does): reloads the trinket
+	/// picker, so Iron Knuckle from the host locks and clears the client's trinkets too.
+	/// </summary>
+	private void RefreshSettingsUi() {
+		try {
+			SettingsManager.RefreshSettings();
+			UI_GamemodeScreen.instance?.RefreshCurrentGamemode();
+			HideMultiPlay(_panel, true);
+		} catch (Exception ex) {
+			MPMain.LogError($"[LobbySync] refresh settings ui: {ex}");
+		}
 	}
 
 	#endregion
@@ -504,17 +557,14 @@ public class LobbySync : MonoSingleton<LobbySync> {
 		if (_lateJoin) {
 			_panel.playText.text = Localization.Get("LobbySync.JoinRun");
 			if (play != null) play.interactable = true;
-		} else if (MPSteamworks.IsHost) {
-			bool ready = AllClientsReady();
-			_panel.playText.text = ready
-				? Localization.Get("LobbySync.Play")
-				: Localization.Get("LobbySync.Waiting");
-			if (play != null) play.interactable = ready;
 		} else {
-			bool ready = MPSteamworks.Instance.GetMemberData(MPSteamworks.UserSteamId, MPKeys.READY) == "1";
-			_panel.playText.text = ready
-				? Localization.Get("LobbySync.CancelReady")
-				: Localization.Get("LobbySync.Ready");
+			var (ready, total) = ReadyCount();
+			bool self = IsReady(MPSteamworks.UserSteamId);
+			string text;
+			if (MPSteamworks.IsHost && ready == total && total > 0) text = Localization.Get("LobbySync.Play");
+			else if (!self) text = Localization.Get("LobbySync.ReadyCount", ready, total);
+			else text = Localization.Get("LobbySync.NotReadyCount", ready, total);
+			_panel.playText.text = text;
 			if (play != null) play.interactable = true;
 		}
 	}
@@ -535,64 +585,117 @@ public class LobbySync : MonoSingleton<LobbySync> {
 
 	#region[Avatars]
 
+	private const float CARD_WIDTH = 84f;
+	private const float CARD_HEIGHT = 118f;
+	private const float BUTTON_SCALE = 0.7f;
+
+	// optimistic UI: the lobby / member data round-trip through Steam takes a moment
+	private string? _pendingMode;
+	private float _pendingModeTime;
+	private string? _pendingTeam;
+	private float _pendingTeamTime;
+	private const float PENDING_TIMEOUT = 3f;
+
+	/// <summary>
+	/// Player cards and the mode / team buttons live in the top-left corner of the gamemode screen; the bottom row
+	/// keeps only the original PLAY / BACK.
+	/// </summary>
 	private void BuildAvatarRow(UI_GamemodeScreen_Panel panel) {
 		var tab = panel.transform.Find("Pages/Gamemode_NewGame_Screen/Tab Selection Hor");
-		if (tab == null) return;
+		var page = panel.transform.Find("Pages/Gamemode_NewGame_Screen") as RectTransform;
+		if (tab == null || page == null) return;
 
-		if (_avatarRoot == null || _avatarRoot.transform.parent != tab) {
+		if (_avatarRoot == null || _avatarRoot.transform.parent != page) {
 			if (_avatarRoot != null) Destroy(_avatarRoot);
 			_avatars.Clear();
 
-			_avatarRoot = new GameObject("MP Lobby Avatars",
-				typeof(RectTransform), typeof(HorizontalLayoutGroup), typeof(LayoutElement));
-			_avatarRoot.transform.SetParent(tab, false);
+			_avatarRoot = new GameObject("MP Lobby Players",
+				typeof(RectTransform), typeof(VerticalLayoutGroup), typeof(ContentSizeFitter));
+			_avatarRoot.transform.SetParent(page, false);
+			var rect = (RectTransform)_avatarRoot.transform;
+			rect.anchorMin = new Vector2(0f, 1f);
+			rect.anchorMax = new Vector2(0f, 1f);
+			rect.pivot = new Vector2(0f, 1f);
+			rect.anchoredPosition = new Vector2(24f, -16f);
 
-			var layout = _avatarRoot.GetComponent<HorizontalLayoutGroup>();
-			layout.spacing = AVATAR_GAP;
-			layout.childAlignment = TextAnchor.MiddleLeft;
-			layout.childControlWidth = false;
-			layout.childControlHeight = false;
-			layout.childForceExpandWidth = false;
-			layout.childForceExpandHeight = false;
+			var column = _avatarRoot.GetComponent<VerticalLayoutGroup>();
+			column.spacing = 6f;
+			column.childAlignment = TextAnchor.UpperLeft;
+			column.childControlWidth = false;
+			column.childControlHeight = false;
+			column.childForceExpandWidth = false;
+			column.childForceExpandHeight = false;
+			var fitter = _avatarRoot.GetComponent<ContentSizeFitter>();
+			fitter.horizontalFit = ContentSizeFitter.FitMode.PreferredSize;
+			fitter.verticalFit = ContentSizeFitter.FitMode.PreferredSize;
 
-			var element = _avatarRoot.GetComponent<LayoutElement>();
-			element.preferredWidth = 8 * (AVATAR_SIZE + AVATAR_GAP);
-			element.preferredHeight = AVATAR_SIZE + 8;
-			element.flexibleWidth = 0;
-			_avatarRoot.transform.SetAsLastSibling();
+			_cardRow = NewRow("Cards", _avatarRoot.transform, CARD_HEIGHT);
+			_buttonRow = NewRow("Buttons", _avatarRoot.transform, 60f);
+			_modeButton = null;
+			_teamButton = null;
 		}
 
-		if (_modeButton == null || _modeButton.transform.parent != tab) {
-			if (_modeButton != null) Destroy(_modeButton);
-			_modeButton = CreateTextButton(tab, "MP Coop Mode", OnModeClicked);
-		}
-		if (_teamButton == null || _teamButton.transform.parent != tab) {
-			if (_teamButton != null) Destroy(_teamButton);
-			_teamButton = CreateTextButton(tab, "MP Coop Team", OnTeamClicked);
-		}
+		if (_modeButton == null) _modeButton = CreateTextButton(tab, _buttonRow!, "MP Coop Mode", OnModeClicked);
+		if (_teamButton == null) _teamButton = CreateTextButton(tab, _buttonRow!, "MP Coop Team", OnTeamClicked);
 
+		HideMultiPlay(panel, true);
 		RefreshAvatars();
 		RefreshTeamButtons();
 	}
 
+	private GameObject? _cardRow;
+	private GameObject? _buttonRow;
+
+	private static GameObject NewRow(string name, Transform parent, float height) {
+		var row = new GameObject(name, typeof(RectTransform), typeof(HorizontalLayoutGroup), typeof(ContentSizeFitter));
+		row.transform.SetParent(parent, false);
+		var layout = row.GetComponent<HorizontalLayoutGroup>();
+		layout.spacing = 8f;
+		layout.childAlignment = TextAnchor.UpperLeft;
+		layout.childControlWidth = false;
+		layout.childControlHeight = false;
+		layout.childForceExpandWidth = false;
+		layout.childForceExpandHeight = false;
+		var fitter = row.GetComponent<ContentSizeFitter>();
+		fitter.horizontalFit = ContentSizeFitter.FitMode.PreferredSize;
+		fitter.verticalFit = ContentSizeFitter.FitMode.PreferredSize;
+		((RectTransform)row.transform).sizeDelta = new Vector2(0f, height);
+		return row;
+	}
+
+	/// <summary>The mod's MULTI PLAY button belongs to the single-player screen, not to the lobby.</summary>
+	private static void HideMultiPlay(UI_GamemodeScreen_Panel? panel, bool hide) {
+		if (panel == null) return;
+		foreach (var path in new[] {
+			"Pages/Gamemode_NewGame_Screen/Tab Selection Hor/Multi Play",
+			"Pages/Gamemode_Info_Screen/Tab Selection Hor/Multi Play" }) {
+			var t = panel.transform.Find(path);
+			if (t != null && t.gameObject.activeSelf == hide) t.gameObject.SetActive(!hide);
+		}
+	}
+
 	/// <summary>A copy of the BACK button with its own click action (the original actions are stripped).</summary>
-	private GameObject? CreateTextButton(Transform tab, string name, UnityEngine.Events.UnityAction onClick) {
+	private GameObject? CreateTextButton(Transform tab, GameObject row, string name, UnityEngine.Events.UnityAction onClick) {
 		try {
 			var back = tab.Find("Back");
 			if (back == null) return null;
-			var go = Instantiate(back.gameObject, tab, false);
+			var go = Instantiate(back.gameObject, row.transform, false);
 			go.name = name;
 			foreach (var behaviour in go.GetComponentsInChildren<MonoBehaviour>(true)) {
 				if (behaviour == null) continue;
 				string ns = behaviour.GetType().Namespace ?? "";
-				// keep Unity UI and TextMeshPro; drop the game's menu scripts that would run BACK
+				// keep Unity UI and TextMeshPro; drop the game's menu scripts (BACK action, Esc handler)
 				if (ns.StartsWith("UnityEngine") || ns.StartsWith("TMPro")) continue;
 				DestroyImmediate(behaviour);
 			}
 			var button = go.GetComponent<Button>() ?? go.AddComponent<Button>();
 			button.onClick = new Button.ButtonClickedEvent();
 			button.onClick.AddListener(onClick);
-			go.transform.SetAsLastSibling();
+			go.transform.localScale = Vector3.one * BUTTON_SCALE;
+			var element = go.GetComponent<LayoutElement>() ?? go.AddComponent<LayoutElement>();
+			var size = ((RectTransform)back).rect.size;
+			element.preferredWidth = size.x * BUTTON_SCALE;
+			element.preferredHeight = size.y * BUTTON_SCALE;
 			return go;
 		} catch (Exception ex) {
 			MPMain.LogError($"[LobbySync] button {name}: {ex}");
@@ -602,26 +705,54 @@ public class LobbySync : MonoSingleton<LobbySync> {
 
 	private void OnModeClicked() {
 		if (!MPSteamworks.IsHost || !InLobbyPhase) return;
-		WKMPMod.World.CoopTeams.SetMode(!WKMPMod.World.CoopTeams.TeamMode);
+		bool teams = !CurrentModeIsTeams();
+		_pendingMode = teams ? WKMPMod.World.CoopTeams.MODE_TEAMS : WKMPMod.World.CoopTeams.MODE_SOLO;
+		_pendingModeTime = Time.unscaledTime;
+		WKMPMod.World.CoopTeams.SetMode(teams);
 		RefreshTeamButtons();
 	}
 
 	private void OnTeamClicked() {
-		if (!WKMPMod.World.CoopTeams.TeamMode || !InLobbyPhase) return;
-		WKMPMod.World.CoopTeams.CycleOwnTeam();
+		if (!CurrentModeIsTeams() || !InLobbyPhase) return;
+		string team = CurrentOwnTeam();
+		int n = int.TryParse(team, out int t) ? t : 0;
+		n = (n + 1) % (WKMPMod.World.CoopTeams.MAX_TEAMS + 1);
+		_pendingTeam = n == 0 ? "" : n.ToString();
+		_pendingTeamTime = Time.unscaledTime;
+		MPSteamworks.Instance.SetMemberData(WKMPMod.World.CoopTeams.MEMBER_TEAM,
+			n == 0 ? WKMPMod.World.CoopTeams.NO_TEAM : n.ToString());
 		RefreshTeamButtons();
+		RefreshAvatars();
+	}
+
+	private bool CurrentModeIsTeams() {
+		if (_pendingMode != null) {
+			bool confirmed = (WKMPMod.World.CoopTeams.TeamMode ? WKMPMod.World.CoopTeams.MODE_TEAMS : WKMPMod.World.CoopTeams.MODE_SOLO) == _pendingMode;
+			if (confirmed || Time.unscaledTime - _pendingModeTime > PENDING_TIMEOUT) _pendingMode = null;
+			else return _pendingMode == WKMPMod.World.CoopTeams.MODE_TEAMS;
+		}
+		return WKMPMod.World.CoopTeams.TeamMode;
+	}
+
+	private string CurrentOwnTeam() {
+		if (_pendingTeam != null) {
+			bool confirmed = WKMPMod.World.CoopTeams.TeamOf(MPSteamworks.UserSteamId) == _pendingTeam;
+			if (confirmed || Time.unscaledTime - _pendingTeamTime > PENDING_TIMEOUT) _pendingTeam = null;
+			else return _pendingTeam;
+		}
+		return WKMPMod.World.CoopTeams.TeamOf(MPSteamworks.UserSteamId);
 	}
 
 	private void RefreshTeamButtons() {
-		bool teams = WKMPMod.World.CoopTeams.TeamMode;
+		bool teams = CurrentModeIsTeams();
 		if (_modeButton != null) {
 			SetButtonText(_modeButton, Localization.Get(teams ? "LobbySync.ModeTeams" : "LobbySync.ModeSolo"));
 			var b = _modeButton.GetComponent<Button>();
 			if (b != null) b.interactable = MPSteamworks.IsHost;
 		}
 		if (_teamButton != null) {
-			_teamButton.SetActive(teams);
-			string team = WKMPMod.World.CoopTeams.TeamOf(MPSteamworks.UserSteamId);
+			if (_teamButton.activeSelf != teams) _teamButton.SetActive(teams);
+			string team = CurrentOwnTeam();
 			SetButtonText(_teamButton, team == ""
 				? Localization.Get("LobbySync.NoTeam")
 				: Localization.Get("LobbySync.Team", team));
@@ -634,7 +765,7 @@ public class LobbySync : MonoSingleton<LobbySync> {
 	}
 
 	private void RefreshAvatars() {
-		if (_avatarRoot == null) return;
+		if (_cardRow == null) return;
 		var steamworks = MPSteamworks.Instance;
 		if (steamworks == null || !steamworks.IsInLobby) return;
 
@@ -653,100 +784,122 @@ public class LobbySync : MonoSingleton<LobbySync> {
 		}
 
 		var font = _panel != null ? GetPanelFont(_panel) : null;
-		foreach (var member in members) {
+		bool teams = CurrentModeIsTeams();
+		for (int i = 0; i < members.Count; i++) {
+			var member = members[i];
 			ulong id = member.Id.Value;
-			if (!_avatars.TryGetValue(id, out var avatar) || avatar == null) {
-				avatar = CreateAvatar(member, font);
-				_avatars[id] = avatar;
+			if (!_avatars.TryGetValue(id, out var card) || card == null) {
+				card = CreateAvatar(member, font);
+				_avatars[id] = card;
+			}
+			card.transform.SetSiblingIndex(i);
+
+			bool ready = IsReady(id);
+			var frame = card.transform.Find("Frame")?.GetComponent<Image>();
+			if (frame != null) frame.color = ready ? new Color(0.25f, 0.85f, 0.35f, 1f) : new Color(0.85f, 0.25f, 0.2f, 1f);
+
+			var status = card.transform.Find("Status")?.GetComponent<TMP_Text>();
+			if (status != null) {
+				status.text = Localization.Get(ready ? "LobbySync.StatusReady" : "LobbySync.StatusNotReady");
+				status.color = ready ? new Color(0.35f, 0.95f, 0.45f, 1f) : new Color(1f, 0.45f, 0.4f, 1f);
 			}
 
-			bool ready = id == hostId
-				|| steamworks.GetMemberData(id, MPKeys.READY) == "1";
-			var check = avatar.transform.Find("Ready")?.gameObject;
-			if (check != null) check.SetActive(ready);
-			var teamLabel = avatar.transform.Find("Team")?.GetComponent<TMP_Text>();
-			if (teamLabel != null) teamLabel.text = WKMPMod.World.CoopTeams.Label(id);
-
-			var background = avatar.GetComponent<Image>();
-			if (background != null) {
-				background.color = id == hostId
-					? new Color(0.55f, 0.42f, 0.10f, 0.95f)
-					: ready
-						? new Color(0.15f, 0.45f, 0.20f, 0.95f)
-						: new Color(0.12f, 0.12f, 0.12f, 0.95f);
+			var badge = card.transform.Find("Frame/Badge")?.GetComponent<TMP_Text>();
+			if (badge != null) {
+				string team = id == MPSteamworks.UserSteamId ? CurrentOwnTeam() : WKMPMod.World.CoopTeams.TeamOf(id);
+				var parts = new List<string>();
+				if (id == hostId) parts.Add(Localization.Get("LobbySync.BadgeHost"));
+				if (teams && team != "") parts.Add(Localization.Get("LobbySync.BadgeTeam", team));
+				badge.text = string.Join(" ", parts);
 			}
 		}
-
-		if (_avatarRoot.transform is RectTransform rect)
-			LayoutRebuilder.ForceRebuildLayoutImmediate(rect);
 	}
 
+	/// <summary>Ready flag: the host is a player too and confirms its readiness like everybody else.</summary>
+	private static bool IsReady(ulong id) {
+		try {
+			return MPSteamworks.Instance.GetMemberData(id, MPKeys.READY) == "1";
+		} catch {
+			return false;
+		}
+	}
+
+	/// <summary>
+	/// Card: coloured frame (green = ready, red = not ready) around the Steam avatar, a badge with HOST / team on
+	/// the picture, the name and the ready status under it.
+	/// </summary>
 	private GameObject CreateAvatar(Friend friend, TMP_FontAsset? font) {
-		var go = new GameObject($"Avatar_{friend.Id.Value}",
-			typeof(RectTransform), typeof(Image), typeof(Button), typeof(LayoutElement));
-		go.transform.SetParent(_avatarRoot!.transform, false);
-
-		var rect = (RectTransform)go.transform;
-		rect.sizeDelta = new Vector2(AVATAR_SIZE, AVATAR_SIZE);
-
+		var go = new GameObject($"Player_{friend.Id.Value}", typeof(RectTransform), typeof(LayoutElement));
+		go.transform.SetParent(_cardRow!.transform, false);
+		((RectTransform)go.transform).sizeDelta = new Vector2(CARD_WIDTH, CARD_HEIGHT);
 		var element = go.GetComponent<LayoutElement>();
-		element.preferredWidth = AVATAR_SIZE;
-		element.preferredHeight = AVATAR_SIZE;
-		element.flexibleWidth = 0;
-		element.flexibleHeight = 0;
+		element.preferredWidth = CARD_WIDTH;
+		element.preferredHeight = CARD_HEIGHT;
 
-		var background = go.GetComponent<Image>();
-		background.color = new Color(0.12f, 0.12f, 0.12f, 0.95f);
-
-		var button = go.GetComponent<Button>();
-		button.targetGraphic = background;
+		var frameGo = new GameObject("Frame", typeof(RectTransform), typeof(Image), typeof(Button));
+		frameGo.transform.SetParent(go.transform, false);
+		var frameRect = (RectTransform)frameGo.transform;
+		frameRect.anchorMin = frameRect.anchorMax = new Vector2(0.5f, 1f);
+		frameRect.pivot = new Vector2(0.5f, 1f);
+		frameRect.anchoredPosition = Vector2.zero;
+		frameRect.sizeDelta = new Vector2(72f, 72f);
+		var frame = frameGo.GetComponent<Image>();
+		frame.color = new Color(0.85f, 0.25f, 0.2f, 1f);
+		var button = frameGo.GetComponent<Button>();
+		button.targetGraphic = frame;
 		button.onClick.AddListener(() => OnAvatarClicked(friend.Id.Value));
 
 		var pictureGo = new GameObject("Picture", typeof(RectTransform), typeof(Image));
-		pictureGo.transform.SetParent(go.transform, false);
+		pictureGo.transform.SetParent(frameGo.transform, false);
 		var pictureRect = (RectTransform)pictureGo.transform;
 		pictureRect.anchorMin = Vector2.zero;
 		pictureRect.anchorMax = Vector2.one;
-		pictureRect.offsetMin = new Vector2(2f, 2f);
-		pictureRect.offsetMax = new Vector2(-2f, -2f);
+		pictureRect.offsetMin = new Vector2(4f, 4f);
+		pictureRect.offsetMax = new Vector2(-4f, -4f);
 		var picture = pictureGo.GetComponent<Image>();
 		picture.preserveAspect = true;
-		picture.enabled = false;
+		picture.color = new Color(0.12f, 0.12f, 0.12f, 1f);
 		StartCoroutine(LoadAvatar(friend, picture));
 
-		var checkGo = new GameObject("Ready", typeof(RectTransform), typeof(TextMeshProUGUI));
-		checkGo.transform.SetParent(go.transform, false);
-		var checkRect = (RectTransform)checkGo.transform;
-		checkRect.anchorMin = new Vector2(1f, 0f);
-		checkRect.anchorMax = new Vector2(1f, 0f);
-		checkRect.pivot = new Vector2(1f, 0f);
-		checkRect.anchoredPosition = new Vector2(-2f, 2f);
-		checkRect.sizeDelta = new Vector2(20f, 20f);
-		var check = checkGo.GetComponent<TextMeshProUGUI>();
-		if (font != null) check.font = font;
-		check.text = "✓";
-		check.fontSize = 18f;
-		check.color = new Color(0.35f, 0.95f, 0.45f, 1f);
-		check.alignment = TextAlignmentOptions.BottomRight;
-		check.raycastTarget = false;
-		checkGo.SetActive(false);
+		var badge = NewText("Badge", frameGo.transform, font, 14f, new Color(1f, 0.85f, 0.3f, 1f), TextAlignmentOptions.TopLeft);
+		var badgeRect = (RectTransform)badge.transform;
+		badgeRect.anchorMin = Vector2.zero;
+		badgeRect.anchorMax = Vector2.one;
+		badgeRect.offsetMin = new Vector2(6f, 4f);
+		badgeRect.offsetMax = new Vector2(-4f, -4f);
+		badge.outlineWidth = 0.25f;
+		badge.outlineColor = Color.black;
 
-		var teamGo = new GameObject("Team", typeof(RectTransform), typeof(TextMeshProUGUI));
-		teamGo.transform.SetParent(go.transform, false);
-		var teamRect = (RectTransform)teamGo.transform;
-		teamRect.anchorMin = new Vector2(0f, 1f);
-		teamRect.anchorMax = new Vector2(0f, 1f);
-		teamRect.pivot = new Vector2(0f, 1f);
-		teamRect.anchoredPosition = new Vector2(2f, -2f);
-		teamRect.sizeDelta = new Vector2(20f, 20f);
-		var teamText = teamGo.GetComponent<TextMeshProUGUI>();
-		if (font != null) teamText.font = font;
-		teamText.fontSize = 18f;
-		teamText.color = new Color(1f, 0.85f, 0.3f, 1f);
-		teamText.alignment = TextAlignmentOptions.TopLeft;
-		teamText.raycastTarget = false;
+		var name = NewText("Name", go.transform, font, 15f, Color.white, TextAlignmentOptions.Top);
+		PlaceUnder((RectTransform)name.transform, -76f, 20f);
+		name.text = friend.Name;
+		name.enableWordWrapping = false;
+		name.overflowMode = TextOverflowModes.Ellipsis;
+
+		var status = NewText("Status", go.transform, font, 13f, Color.white, TextAlignmentOptions.Top);
+		PlaceUnder((RectTransform)status.transform, -96f, 18f);
 
 		return go;
+	}
+
+	private static TextMeshProUGUI NewText(string name, Transform parent, TMP_FontAsset? font, float size, Color color, TextAlignmentOptions align) {
+		var go = new GameObject(name, typeof(RectTransform), typeof(TextMeshProUGUI));
+		go.transform.SetParent(parent, false);
+		var text = go.GetComponent<TextMeshProUGUI>();
+		if (font != null) text.font = font;
+		text.fontSize = size;
+		text.color = color;
+		text.alignment = align;
+		text.raycastTarget = false;
+		return text;
+	}
+
+	private static void PlaceUnder(RectTransform rect, float y, float height) {
+		rect.anchorMin = new Vector2(0f, 1f);
+		rect.anchorMax = new Vector2(1f, 1f);
+		rect.pivot = new Vector2(0.5f, 1f);
+		rect.anchoredPosition = new Vector2(0f, y);
+		rect.sizeDelta = new Vector2(0f, height);
 	}
 
 	private IEnumerator LoadAvatar(Friend friend, UnityEngine.UI.Image picture) {
@@ -768,6 +921,7 @@ public class LobbySync : MonoSingleton<LobbySync> {
 			picture.sprite = Sprite.Create(texture,
 				new Rect(0f, 0f, texture.width, texture.height), new Vector2(0.5f, 0.5f));
 			picture.enabled = true;
+			picture.color = Color.white;
 		} catch (Exception ex) {
 			MPMain.LogWarning($"[LobbySync] avatar load: {ex.Message}");
 		}
@@ -903,6 +1057,8 @@ public class LobbySync : MonoSingleton<LobbySync> {
 			slider.maxValue = 8f;
 			slider.wholeNumbers = true;
 			slider.interactable = MPSteamworks.IsHost;
+			// clients only see the number
+			if (!MPSteamworks.IsHost) sliderTransform.gameObject.SetActive(false);
 
 			int max = CurrentMaxPlayers();
 			slider.SetValueWithoutNotify(max);
