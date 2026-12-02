@@ -462,9 +462,14 @@ public class SeedSplit : Singleton<SeedSplit>, ISyncModule {
 				var identity = item.GetComponent<NetworkedItem>() ?? item.gameObject.AddComponent<NetworkedItem>();
 				identity.SetupIdentity(id, identity.prefabKey, default, ItemType.SceneItem, false);
 			}
-			// basic roaches are not items (no Item_Object): only squishing removes them, synced by key
+			// basic roaches are not items (no Item_Object) and not currency: keep only the first roll's ones,
+			// so summing client seeds does not multiply them; squishing is synced by key
 			foreach (var roach in go.GetComponentsInChildren<DEN_Roach>(true)) {
 				if (roach.GetComponent<Item_Object>() != null) continue;
+				if (seedIndex > 0) {
+					Object.Destroy(roach.gameObject);
+					continue;
+				}
 				ulong id = MPUtil.Hash64($"roach:{path}#s{seedIndex}#{k++}");
 				_roaches[id] = roach;
 				_roachKeys[roach] = id;
