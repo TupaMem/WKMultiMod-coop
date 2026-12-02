@@ -19,6 +19,7 @@ public class GhostCamera : MonoBehaviour {
 	private float _yaw;
 	private float _pitch;
 	private IDType _lastTarget;
+	private Vector3 _pivot;
 
 	private readonly List<IDType> _targets = new();
 	private int _index;
@@ -93,26 +94,43 @@ public class GhostCamera : MonoBehaviour {
 		}
 	}
 
+	private const float ORBIT_DISTANCE = 3.5f;
+	private const float ORBIT_RADIUS = 0.25f;
+
+	/// <summary>
+	/// Orbit camera: the ghost looks at the watched player from behind and around it (mouse turns the orbit), and the
+	/// camera is pulled in front of walls so it never looks through the level.
+	/// </summary>
 	private void LateUpdate() {
 		try {
 			var local = _local;
 			if (local == null || local.camRoot == null) return;
-
-			Vector3 pos = local.camRoot.transform.position;
+			var rotation = Quaternion.Euler(_pitch, _yaw, 0f);
 			var container = CurrentTarget(out IDType target);
-			if (container != null && container.PlayerObject != null) {
-				Vector3 targetPos = container.PlayerObject.transform.position + Vector3.up * _eye;
-				if (target != _lastTarget || Vector3.Distance(pos, targetPos) > 20f) {
-					pos = targetPos;
-					_lastTarget = target;
-				} else {
-					float k = 1f - Mathf.Exp(-12f * Time.unscaledDeltaTime);
-					pos = Vector3.Lerp(pos, targetPos, k);
-				}
+			if (container == null || container.PlayerObject == null) {
+				local.camRoot.transform.rotation = rotation;
+				return;
 			}
-
-			local.camRoot.transform.position = pos;
-			local.camRoot.transform.rotation = Quaternion.Euler(_pitch, _yaw, 0f);
+			Vector3 pivot = container.PlayerObject.transform.position + Vector3.up * _eye;
+			if (target != _lastTarget) {
+				_pivot = pivot;
+				_lastTarget = target;
+			} else {
+				float k = 1f - Mathf.Exp(-12f * Time.unscaledDeltaTime);
+				_pivot = Vector3.Distance(_pivot, pivot) > 20f ? pivot : Vector3.Lerp(_pivot, pivot, k);
+			}
+			Vector3 back = rotation * Vector3.back;
+			float distance = ORBIT_DISTANCE;
+			foreach (var hit in Physics.SphereCastAll(_pivot, ORBIT_RADIUS, back, ORBIT_DISTANCE,
+				Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore)) {
+				if (hit.collider == null) continue;
+				// players (remote models, the local dead body) are not walls
+				if (hit.collider.GetComponentInParent<WKMPMod.Components.RemotePlayer>() != null) continue;
+				if (hit.collider.GetComponentInParent<ENT_Player>() != null) continue;
+				if (hit.distance < distance) distance = hit.distance;
+			}
+			local.camRoot.transform.position = _pivot + back * Mathf.Max(0f, distance - 0.05f);
+			local.camRoot.transform.rotation = rotation;
 		} catch (Exception ex) {
 			MPMain.LogError($"[GhostSync] ghost camera late update: {ex}");
 		}

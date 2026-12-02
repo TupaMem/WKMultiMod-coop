@@ -71,7 +71,8 @@ public class SceneItemModule : Singleton<SceneItemModule>, ISyncModule {
 	/// <summary>
 	/// 是否开启了物品同步
 	/// </summary>
-	public bool IsEnabled { get; set; }
+	// was never switched on anywhere, so HandleItemState dropped every remote pickup
+	public bool IsEnabled { get; set; } = true;
 
 	public void OnResetMap() {
 		ResetState();

@@ -455,11 +455,7 @@ public class GhostSync : Singleton<GhostSync>, ISyncModule {
 		_localGhost = true;
 		_localGhostSeparate = MassSync.LocalOwnership;
 
-		try {
-			local.KillEffects(type);
-		} catch (Exception ex) {
-			MPMain.LogError($"[GhostSync] kill effects: {ex}");
-		}
+		// no KillEffects: its "death" sound set is the death music sting; the black-and-white dead view stays
 		try {
 			StatManager.sessionStats.UpdateStatistic("deaths", 1,
 				StatManager.Statistic.DataType.Int, StatManager.Statistic.ModType.Add);
