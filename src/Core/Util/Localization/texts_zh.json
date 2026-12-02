@@ -571,7 +571,11 @@
     "TransferHost": "移交房主",
     "Kick": "踢出",
     "Kicked": "你已被移出大厅",
-    "HostChanged": "{0} 现在是房主"
+    "HostChanged": "{0} 现在是房主",
+    "ModeTeams": "MODE: TEAMS",
+    "ModeSolo": "MODE: SOLO",
+    "Team": "TEAM {0}",
+    "NoTeam": "NO TEAM"
   },
   "UI_Manager": {
     "ButtonTemplateNotFound": "[MP UI] 按钮模板 'Cosmetics' 未找到",

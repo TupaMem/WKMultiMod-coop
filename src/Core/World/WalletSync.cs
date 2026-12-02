@@ -3,6 +3,7 @@ using Steamworks;
 using Steamworks.Data;
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using UnityEngine;
 using WKMPMod.Core;
 using WKMPMod.Data;
@@ -14,13 +15,13 @@ using static WKMPMod.UI.UI_Manager;
 namespace WKMPMod.World;
 
 /// <summary>
-/// Shared run wallet and host facility upgrades.
+/// Team run wallets and host facility upgrades.
 /// <para>
-/// The host owns the run roach wallet. A client never changes its own copy: every spend or gain is sent to the
-/// host as a delta, the host applies it to its wallet and broadcasts the new value, and the clients mirror it.
-/// The starting roach withdrawal stays personal (each player takes from their own bank), but the withdrawn amount
-/// is added to the shared wallet. The shared remainder is banked only by the host at the end of the run, so the
-/// team wallet is not duplicated into every save.
+/// Team mode (<see cref="CoopTeams"/>): teammates share one run wallet. The host owns every team wallet: a client
+/// never changes its own copy, it sends spends and gains as deltas, the host applies them and broadcasts all team
+/// values, and each client mirrors its team's value. A player without a team, every player in solo mode, and
+/// unlimited roaches keep the vanilla personal wallet. Starting roaches still come from each player's own bank and
+/// go into the team wallet. At the end of the run each member banks an even share of the team wallet.
 /// </para>
 /// <para>
 /// Facility upgrades are read from the host's save: the host publishes the owned (facility, upgrade) pairs, and a
@@ -29,22 +30,24 @@ namespace WKMPMod.World;
 /// </para>
 /// </summary>
 public class WalletSync : Singleton<WalletSync>, ISyncModule {
-	// Packet kinds on the WorldStateSync channel. 0..5 are MassSync, 6..9 are GhostSync.
-	public const byte KIND_DELTA = 10;     // client -> host: int delta
-	public const byte KIND_STATE = 11;     // host -> all: int value
+	// Packet kinds on the WorldStateSync channel (see MassSync.HandlePacket).
+	public const byte KIND_DELTA = 10;     // client -> host: int delta (applied to the sender's team)
+	public const byte KIND_STATE = 11;     // host -> all: byte count, (string key, int value)
 	public const byte KIND_UPGRADES = 12;  // host -> all: ushort count, (facility, upgrade) strings
 	public const byte KIND_UPGRADE = 13;   // host -> all: facility, upgrade
 
 	private const float CHANGE_INTERVAL = 0.2f;
 	private const float HEARTBEAT_INTERVAL = 2f;
 	private const float UPGRADE_INTERVAL = 10f;
+	private const int WALLET_MAX = 999;
 
 	private readonly TickTimer _changeTick = new TickTimer(CHANGE_INTERVAL, true);
 	private readonly TickTimer _heartbeatTick = new TickTimer(HEARTBEAT_INTERVAL, true);
 	private readonly TickTimer _upgradeTick = new TickTimer(UPGRADE_INTERVAL, true);
 
-	private int _lastSent = int.MinValue;
-	private bool _mirrored;
+	// team key -> value; owned by the host, mirrored by clients (so a migrated host knows every team)
+	private readonly Dictionary<string, int> _teams = new();
+	private bool _dirty;
 
 	private readonly Dictionary<string, HashSet<string>> _hostUpgrades = new();
 	private bool _hasHostSet;
@@ -57,10 +60,8 @@ public class WalletSync : Singleton<WalletSync>, ISyncModule {
 		EventBusNet.OnPlayerConnected += _ => SendUpgradesSafe();
 		EventBusNet.OnLobbyHostChanged += (_, isHost) => {
 			if (!isHost) return;
-			// the upgrades stay from the old host for the rest of the run; the new host only
-			// owns the wallet now and must bank the shared remainder at the end
-			_mirrored = false;
-			_lastSent = int.MinValue;
+			// the upgrades stay from the old host for the rest of the run; the team wallets continue from the mirror
+			_dirty = true;
 			SendUpgradesSafe();
 		};
 	}
@@ -80,14 +81,19 @@ public class WalletSync : Singleton<WalletSync>, ISyncModule {
 		}
 	}
 
-	/// <summary>A connected client in a co-op lobby must route wallet changes through the host.</summary>
-	public static bool ActiveClient =>
-		MPCore.IsInLobby && CL_GameManager.gMan != null && !MPSteamworks.IsHost && !Unlimited;
+	private static bool InRun {
+		get {
+			try {
+				return CL_GameManager.gMan != null && CL_GameManager.GetBaseGamemode() != null;
+			} catch {
+				return false;
+			}
+		}
+	}
 
-	public static bool CanRequest => ActiveClient && MPCore.CanSync;
-
-	/// <summary>The client has received at least one wallet state and must not bank the mirrored remainder.</summary>
-	public static bool Mirrored => Instance._mirrored;
+	/// <summary>The local player's run wallet is a team wallet owned by the host.</summary>
+	public static bool LocalInTeam =>
+		MPCore.IsInLobby && InRun && !Unlimited && CoopTeams.HasTeam(MPSteamworks.UserSteamId);
 
 	public static bool HasHostSet => Instance._hasHostSet;
 
@@ -115,16 +121,6 @@ public class WalletSync : Singleton<WalletSync>, ISyncModule {
 		}
 	}
 
-	private static bool InRun {
-		get {
-			try {
-				return CL_GameManager.gMan != null && CL_GameManager.GetBaseGamemode() != null;
-			} catch {
-				return false;
-			}
-		}
-	}
-
 	#endregion
 
 	#region[Lifecycle]
@@ -133,19 +129,15 @@ public class WalletSync : Singleton<WalletSync>, ISyncModule {
 		if (!MPCore.CanSync || !MPSteamworks.IsHost) return;
 		if (_upgradeTick.TryTick()) SendUpgrades();
 		if (Unlimited || !InRun) return;
-		int value = CL_GameManager.GetRoaches();
-		if (_changeTick.TryTick() && value != _lastSent) {
-			_lastSent = value;
-			SendState(value);
-		} else if (_heartbeatTick.TryTick()) {
-			_lastSent = value;
-			SendState(value);
+		if ((_dirty && _changeTick.TryTick()) || _heartbeatTick.TryTick()) {
+			_dirty = false;
+			SendState();
 		}
 	}
 
 	public void OnResetMap() {
-		// the wallet and the host upgrades survive level loads inside a run; resend both after the load
-		_lastSent = int.MinValue;
+		// the wallets and the host upgrades survive level loads inside a run; resend both after the load
+		_dirty = true;
 		SendUpgradesSafe();
 	}
 
@@ -156,8 +148,63 @@ public class WalletSync : Singleton<WalletSync>, ISyncModule {
 	private void ResetRun() {
 		_hostUpgrades.Clear();
 		_hasHostSet = false;
-		_lastSent = int.MinValue;
-		_mirrored = false;
+		_teams.Clear();
+		_dirty = false;
+	}
+
+	/// <summary>A new run starts: every team wallet starts empty.</summary>
+	public static void ResetWallets() {
+		try {
+			Instance._teams.Clear();
+			Instance._dirty = true;
+		} catch (Exception ex) {
+			MPMain.LogError($"[WalletSync] reset wallets: {ex}");
+		}
+	}
+
+	#endregion
+
+	#region[Team wallets]
+
+	private int TeamValue(string key) => _teams.TryGetValue(key, out int v) ? v : 0;
+
+	/// <summary>Host: applies a delta to a team wallet; keeps the host's own copy in sync.</summary>
+	private void HostApply(string key, int delta) {
+		int value = Mathf.Clamp(TeamValue(key) + delta, 0, WALLET_MAX);
+		_teams[key] = value;
+		_dirty = true;
+		if (LocalInTeam && CoopTeams.KeyOf(MPSteamworks.UserSteamId) == key) CL_GameManager.SetRoaches(value);
+	}
+
+	/// <summary>Local spend or gain while in a team wallet. Returns false to run the vanilla personal wallet.</summary>
+	internal bool TryRouteLocal(int delta) {
+		if (!LocalInTeam || delta == 0) return false;
+		string key = CoopTeams.KeyOf(MPSteamworks.UserSteamId);
+		if (MPSteamworks.IsHost) {
+			HostApply(key, delta);
+			return true;
+		}
+		if (!MPCore.CanSync) return false;
+		SendDelta(delta);
+		return true;
+	}
+
+	/// <summary>
+	/// End of the local player's run: bank an even share of the team wallet. Teammates may still be playing, so the
+	/// share is split between the members that have not left the run yet, and it is taken out of the team wallet.
+	/// </summary>
+	internal void PrepareBank() {
+		if (!LocalInTeam) return;
+		ulong self = MPSteamworks.UserSteamId;
+		string key = CoopTeams.KeyOf(self);
+		int total = _teams.TryGetValue(key, out int v) ? v : CL_GameManager.GetRoaches();
+		var holders = CoopTeams.MembersOf(key).Where(id => id == self || !GhostSync.IsOutOfRun(id)).ToList();
+		int index = holders.IndexOf(self);
+		int share = holders.Count == 0 ? total : total / holders.Count + (index >= 0 && index < total % holders.Count ? 1 : 0);
+		// shortcut: two teammates ending within one wallet broadcast may under-bank the remainder; fine for play
+		TryRouteLocal(-share);
+		CL_GameManager.SetRoaches(share);
+		MPMain.LogInfo($"[WalletSync] banking share {share} of team wallet {total} ({holders.Count} holders)");
 	}
 
 	#endregion
@@ -170,17 +217,17 @@ public class WalletSync : Singleton<WalletSync>, ISyncModule {
 				if (!MPSteamworks.IsHost || senderId == MPSteamworks.UserSteamId) return;
 				if (!MPSteamworks.Instance.MemberIDs.Contains(senderId)) return;
 				int delta = reader.GetInt();
-				if (delta == 0) return;
-				CL_GameManager.AddRoaches(delta);
-				_lastSent = int.MinValue; // force an immediate state broadcast
+				if (delta == 0 || !CoopTeams.HasTeam(senderId)) return;
+				HostApply(CoopTeams.KeyOf(senderId), delta);
 				return;
 			}
 
 			if (kind == KIND_STATE) {
 				if (MPSteamworks.IsHost || senderId != MPSteamworks.Instance.HostSteamId) return;
-				if (!InRun) return;
-				CL_GameManager.SetRoaches(reader.GetInt());
-				_mirrored = true;
+				byte count = reader.GetByte();
+				_teams.Clear();
+				for (int i = 0; i < count; i++) _teams[reader.GetString()] = reader.GetInt();
+				if (LocalInTeam) CL_GameManager.SetRoaches(TeamValue(CoopTeams.KeyOf(MPSteamworks.UserSteamId)));
 				return;
 			}
 
@@ -207,17 +254,32 @@ public class WalletSync : Singleton<WalletSync>, ISyncModule {
 		}
 	}
 
-	// shortcut: spends are fire-and-forget deltas; two clients can overdraw the wallet inside one broadcast
+	// shortcut: spends are fire-and-forget deltas; two teammates can overdraw the wallet inside one broadcast
 	// window and the host clamps at 0. Add a reservation/ack protocol if this shows up in play.
-	internal void SendDelta(int delta) {
+	private void SendDelta(int delta) {
 		try {
-			if (!CanRequest || delta == 0) return;
-			var writer = GetWriter(MPSteamworks.UserSteamId, MPProtocol.BroadcastId, PacketType.WorldStateSync);
+			var writer = GetWriter(MPSteamworks.UserSteamId, MPSteamworks.Instance.HostSteamId, PacketType.WorldStateSync);
 			writer.Put(KIND_DELTA);
 			writer.Put(delta);
-			MPSteamworks.Instance.Broadcast(writer, SendType.Reliable);
+			MPSteamworks.Instance.SendToHost(writer, SendType.Reliable);
 		} catch (Exception ex) {
 			MPMain.LogError($"[WalletSync] send delta: {ex}");
+		}
+	}
+
+	private void SendState() {
+		try {
+			var writer = GetWriter(MPSteamworks.UserSteamId, MPProtocol.BroadcastId, PacketType.WorldStateSync);
+			writer.Put(KIND_STATE);
+			var pairs = _teams.Take(255).ToList();
+			writer.Put((byte)pairs.Count);
+			foreach (var (key, value) in pairs) {
+				writer.Put(key);
+				writer.Put(value);
+			}
+			MPSteamworks.Instance.Broadcast(writer, SendType.Reliable);
+		} catch (Exception ex) {
+			MPMain.LogError($"[WalletSync] send state: {ex}");
 		}
 	}
 
@@ -242,17 +304,6 @@ public class WalletSync : Singleton<WalletSync>, ISyncModule {
 			if (MPSteamworks.IsHost) Instance.SendUpgrades();
 		} catch (Exception ex) {
 			MPMain.LogError($"[WalletSync] send upgrades: {ex}");
-		}
-	}
-
-	private void SendState(int value) {
-		try {
-			var writer = GetWriter(MPSteamworks.UserSteamId, MPProtocol.BroadcastId, PacketType.WorldStateSync);
-			writer.Put(KIND_STATE);
-			writer.Put(value);
-			MPSteamworks.Instance.Broadcast(writer, SendType.Reliable);
-		} catch (Exception ex) {
-			MPMain.LogError($"[WalletSync] send state: {ex}");
 		}
 	}
 
@@ -325,9 +376,8 @@ public class WalletSync : Singleton<WalletSync>, ISyncModule {
 public static class Patch_WalletSync_AddRoaches {
 	private static bool Prefix(int i, bool global) {
 		try {
-			if (global || !WalletSync.CanRequest) return true;
-			WalletSync.Instance.SendDelta(i);
-			return false;
+			if (global) return true;
+			return !WalletSync.Instance.TryRouteLocal(i);
 		} catch (Exception ex) {
 			MPMain.LogError($"[WalletSync] add roaches: {ex}");
 			return true;
@@ -339,10 +389,10 @@ public static class Patch_WalletSync_AddRoaches {
 public static class Patch_WalletSync_Withdraw {
 	private static bool Prefix(int i, ref int __result) {
 		try {
-			if (!WalletSync.CanRequest) return true;
+			if (!WalletSync.LocalInTeam || WalletSync.Unlimited) return true;
 			int amount = Mathf.Min(CL_GameManager.GetRoaches(global: true), i);
+			if (!WalletSync.Instance.TryRouteLocal(amount)) return true;
 			CL_GameManager.SetRoaches(CL_GameManager.GetRoaches(global: true) - amount, global: true);
-			WalletSync.Instance.SendDelta(amount);
 			__result = amount;
 			return false;
 		} catch (Exception ex) {
@@ -354,12 +404,12 @@ public static class Patch_WalletSync_Withdraw {
 
 [HarmonyPatch(typeof(CL_GameManager), nameof(CL_GameManager.MoveRunRoachesIntoBank))]
 public static class Patch_WalletSync_BankRun {
-	private static bool Prefix() {
+	private static void Prefix() {
 		try {
-			// the mirrored wallet belongs to the team: only the host banks the remainder
-			return !WalletSync.Mirrored;
-		} catch {
-			return true;
+			// every team member banks an even share of the team wallet
+			WalletSync.Instance.PrepareBank();
+		} catch (Exception ex) {
+			MPMain.LogError($"[WalletSync] bank: {ex}");
 		}
 	}
 }
@@ -383,7 +433,7 @@ public static class Patch_WalletSync_IsOwned {
 public static class Patch_WalletSync_Purchase {
 	private static bool Prefix() {
 		try {
-			if (!WalletSync.ActiveClient) return true;
+			if (!MPCore.IsInLobby || MPSteamworks.IsHost || CL_GameManager.gMan == null) return true;
 			MPCore.SystemMessage("Only the host can buy upgrades.", UIDisplayType.TipHeader, 4f);
 			return false;
 		} catch {
@@ -406,7 +456,7 @@ public static class Patch_WalletSync_Purchase {
 public static class Patch_WalletSync_CardPurchase {
 	private static bool Prefix() {
 		try {
-			if (!WalletSync.ActiveClient) return true;
+			if (!MPCore.IsInLobby || MPSteamworks.IsHost || CL_GameManager.gMan == null) return true;
 			MPCore.SystemMessage("Only the host can buy upgrades.", UIDisplayType.TipHeader, 4f);
 			return false;
 		} catch {

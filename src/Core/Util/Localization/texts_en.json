@@ -535,7 +535,11 @@
     "TransferHost": "Transfer host",
     "Kick": "Kick",
     "Kicked": "You were kicked from the lobby",
-    "HostChanged": "{0} is now the host"
+    "HostChanged": "{0} is now the host",
+    "ModeTeams": "MODE: TEAMS",
+    "ModeSolo": "MODE: SOLO",
+    "Team": "TEAM {0}",
+    "NoTeam": "NO TEAM"
   },
   "UI_Manager": {
     "ButtonTemplateNotFound": "[MP UI] Button template 'Cosmetics' not found",

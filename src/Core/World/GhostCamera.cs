@@ -137,6 +137,7 @@ public class GhostCamera : MonoBehaviour {
 				var container = kvp.Value;
 				if (container == null || !container.IsModelReady || container.IsDead || container.PlayerObject == null) continue;
 				if (MassSync.Instance.IsChamber(kvp.Key)) continue;
+				if (GhostSync.IsOutOfRun(kvp.Key)) continue;
 				any.Add(kvp.Key);
 				// shortcut players live in a different coordinate frame: only same-branch ghosts follow them
 				if (separate == MassSync.Instance.IsSeparate(kvp.Key)) _targets.Add(kvp.Key);

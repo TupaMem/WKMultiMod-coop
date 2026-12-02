@@ -109,6 +109,7 @@ public class SeedSplit : Singleton<SeedSplit>, ISyncModule {
 		_maxStartedOrdinal = _publishedMaxOrdinal = -1;
 		_ordinalCache.Clear();
 		_rolls = new ConditionalWeakTable<object, PcgRandom[]>();
+		ClearRoaches();
 	}
 
 	public void OnLeave() {
@@ -356,7 +357,8 @@ public class SeedSplit : Singleton<SeedSplit>, ISyncModule {
 		float frac = mult - Mathf.Floor(mult);
 		if (frac > 0.0001f) {
 			try {
-				var rng = CL_GameManager.GetSeededRandom(owner.transform);
+				// salted: the plain stream is the one the spawner's own chance check draws from first
+				var rng = new PcgRandom { inc = Mix(CL_GameManager.GetSeededRandom(owner.transform).inc, 0x45AE11) };
 				if (rng.NextF() < frac) extra++;
 			} catch {
 				// leave the deterministic part only
@@ -368,6 +370,8 @@ public class SeedSplit : Singleton<SeedSplit>, ISyncModule {
 	public static bool IsEnemyPrefab(GameObject? prefab) {
 		if (prefab == null) return false;
 		if (prefab.GetComponentInChildren<Item_Object>(true) != null) return false;
+		// roaches are Denizens too, but they are loot (summed per client seed), never scaled enemies
+		if (prefab.GetComponentInChildren<DEN_Roach>(true) != null) return false;
 		return prefab.GetComponentInChildren<AIGameEntity>(true) != null;
 	}
 
@@ -380,7 +384,8 @@ public class SeedSplit : Singleton<SeedSplit>, ISyncModule {
 	}
 
 	public static bool IsEnemyId(string? id) {
-		return !string.IsNullOrEmpty(id) && id!.StartsWith("Denizen_", StringComparison.Ordinal);
+		return !string.IsNullOrEmpty(id) && id!.StartsWith("Denizen_", StringComparison.Ordinal)
+			&& !id.StartsWith("Denizen_Roach", StringComparison.Ordinal);
 	}
 
 	/// <summary>A spawn-chance wrapper that toggles a placed enemy rather than loot or a handhold.</summary>
@@ -404,6 +409,7 @@ public class SeedSplit : Singleton<SeedSplit>, ISyncModule {
 	public static bool IsLootId(string? id) {
 		if (string.IsNullOrEmpty(id)) return false;
 		return id!.StartsWith("Item_", StringComparison.Ordinal)
+			|| id.StartsWith("Denizen_Roach", StringComparison.Ordinal)
 			|| id.StartsWith("Prop_SupplyCrate", StringComparison.Ordinal)
 			|| id.StartsWith("Prop_FlareCrate", StringComparison.Ordinal);
 	}
@@ -456,7 +462,46 @@ public class SeedSplit : Singleton<SeedSplit>, ISyncModule {
 				var identity = item.GetComponent<NetworkedItem>() ?? item.gameObject.AddComponent<NetworkedItem>();
 				identity.SetupIdentity(id, identity.prefabKey, default, ItemType.SceneItem, false);
 			}
+			// basic roaches are not items (no Item_Object): only squishing removes them, synced by key
+			foreach (var roach in go.GetComponentsInChildren<DEN_Roach>(true)) {
+				if (roach.GetComponent<Item_Object>() != null) continue;
+				ulong id = MPUtil.Hash64($"roach:{path}#s{seedIndex}#{k++}");
+				_roaches[id] = roach;
+				_roachKeys[roach] = id;
+			}
 		}
+	}
+
+	public const byte KIND_ROACH_KILL = 16;
+
+	private static readonly Dictionary<ulong, DEN_Roach> _roaches = new();
+	private static readonly Dictionary<DEN_Roach, ulong> _roachKeys = new();
+	[ThreadStatic] private static bool _applyingRemoteKill;
+
+	/// <summary>Local squish of a basic roach: tell everyone.</summary>
+	internal static void OnRoachKilled(DEN_Roach roach) {
+		if (_applyingRemoteKill || !_roachKeys.TryGetValue(roach, out ulong id)) return;
+		_roachKeys.Remove(roach);
+		_roaches.Remove(id);
+		var writer = GetWriter(MPSteamworks.UserSteamId, MPProtocol.BroadcastId, PacketType.WorldStateSync);
+		writer.Put(KIND_ROACH_KILL);
+		writer.Put(id);
+		MPSteamworks.Instance.Broadcast(writer, SendType.Reliable);
+	}
+
+	public static void HandleRoachKill(DataReader reader) {
+		ulong id = reader.GetULong();
+		if (!_roaches.TryGetValue(id, out var roach)) return;
+		_roaches.Remove(id);
+		if (roach == null) return;
+		_roachKeys.Remove(roach);
+		_applyingRemoteKill = true;
+		try { roach.Kill("remote"); } finally { _applyingRemoteKill = false; }
+	}
+
+	public static void ClearRoaches() {
+		_roaches.Clear();
+		_roachKeys.Clear();
 	}
 
 	/// <summary>Children of parent added after index 'from'.</summary>
@@ -610,7 +655,7 @@ public static class Patch_SeedSplit_SpawnEntityByID {
 	private static bool Prefix(UT_SpawnEntityByID __instance) {
 		try {
 			if (!SeedSplit.Active) return true;
-			if (SeedSplit.IsEnemyId(__instance.idToSpawn)) {
+			if (!SeedSplit.IsLootId(__instance.idToSpawn) && SeedSplit.IsEnemyId(__instance.idToSpawn)) {
 				int extra = SeedSplit.ExtraEnemyCount(__instance);
 				if (extra <= 0) return true;
 				var rng = RngRef(__instance);
@@ -664,7 +709,7 @@ public static class Patch_SeedSplit_SPTSpawner {
 		if (_inner) return true;
 		try {
 			if (!SeedSplit.Active) return true;
-			if (SeedSplit.IsEnemyTable(__instance.spawnTable)) {
+			if (!SeedSplit.IsLootTable(__instance.spawnTable) && SeedSplit.IsEnemyTable(__instance.spawnTable)) {
 				int extra = SeedSplit.ExtraEnemyCount(__instance);
 				if (extra <= 0) return true;
 				_inner = true;
@@ -729,7 +774,7 @@ public static class Patch_SeedSplit_TriggerSpawner {
 		if (_inner) return true;
 		try {
 			if (!SeedSplit.Active) return true;
-			if (IsEnemy(__instance)) {
+			if (!IsLoot(__instance) && IsEnemy(__instance)) {
 				int extra = SeedSplit.ExtraEnemyCount(__instance);
 				if (extra <= 0) return true;
 				_inner = true;
@@ -889,6 +934,8 @@ public static class Patch_SeedSplit_RoachKill {
 			if (__state || !DeadRef(__instance) || !SeedSplit.Active) return;
 			if (__instance.TryGetComponent<NetworkedItem>(out var identity) && identity.itemCreateType == ItemType.SceneItem && identity.networkId != 0)
 				SceneItemModule.Instance.NotifyLocalRemove(identity);
+			else
+				SeedSplit.OnRoachKilled(__instance);
 		} catch (Exception ex) {
 			MPMain.LogError($"[SeedSplit] RoachKill: {ex}");
 		}

@@ -44,6 +44,8 @@ public class LobbySync : MonoSingleton<LobbySync> {
 	private float _nextPoll;
 
 	private GameObject? _avatarRoot;
+	private GameObject? _modeButton;
+	private GameObject? _teamButton;
 	private readonly Dictionary<ulong, GameObject> _avatars = new();
 	private GameObject? _maxPlayersRow;
 	private Slider? _maxPlayersSlider;
@@ -124,6 +126,7 @@ public class LobbySync : MonoSingleton<LobbySync> {
 		}
 
 		RefreshAvatars();
+		RefreshTeamButtons();
 		UpdatePlayButton();
 		UpdateMaxPlayersLabel();
 	}
@@ -183,6 +186,28 @@ public class LobbySync : MonoSingleton<LobbySync> {
 	}
 
 	/// <summary>Host called LoadMainMenu: publish the lobby phase before the scene changes.</summary>
+	/// <summary>
+	/// Host leaves the run while others still play it: transfer the lobby to the lowest-id member that is still in the
+	/// run. Returns true when the lobby was handed off (the phase stays "run").
+	/// </summary>
+	public bool HandOffHostIfOthersPlay() {
+		try {
+			ulong next = 0;
+			foreach (var id in MPSteamworks.Instance.MemberIDs) {
+				if (id == MPSteamworks.UserSteamId) continue;
+				if (MPSteamworks.Instance.GetMemberData(id, WKMPMod.World.GhostSync.MEMBER_IN_RUN) != "1") continue;
+				if (next == 0 || id < next) next = id;
+			}
+			if (next == 0) return false;
+			MPSteamworks.Instance.SetLobbyHost(next);
+			MPMain.LogInfo($"[LobbySync] left the run, host handed to {next}");
+			return true;
+		} catch (Exception ex) {
+			MPMain.LogError($"[LobbySync] hand off host: {ex}");
+			return false;
+		}
+	}
+
 	public void PrepareReturnToLobby() {
 		if (!MPSteamworks.IsHost) return;
 		try {
@@ -399,6 +424,10 @@ public class LobbySync : MonoSingleton<LobbySync> {
 		_avatars.Clear();
 		if (_avatarRoot != null) Destroy(_avatarRoot);
 		_avatarRoot = null;
+		if (_modeButton != null) Destroy(_modeButton);
+		_modeButton = null;
+		if (_teamButton != null) Destroy(_teamButton);
+		_teamButton = null;
 		if (_maxPlayersRow != null) Destroy(_maxPlayersRow);
 		_maxPlayersRow = null;
 		_maxPlayersSlider = null;
@@ -533,7 +562,75 @@ public class LobbySync : MonoSingleton<LobbySync> {
 			_avatarRoot.transform.SetAsLastSibling();
 		}
 
+		if (_modeButton == null || _modeButton.transform.parent != tab) {
+			if (_modeButton != null) Destroy(_modeButton);
+			_modeButton = CreateTextButton(tab, "MP Coop Mode", OnModeClicked);
+		}
+		if (_teamButton == null || _teamButton.transform.parent != tab) {
+			if (_teamButton != null) Destroy(_teamButton);
+			_teamButton = CreateTextButton(tab, "MP Coop Team", OnTeamClicked);
+		}
+
 		RefreshAvatars();
+		RefreshTeamButtons();
+	}
+
+	/// <summary>A copy of the BACK button with its own click action (the original actions are stripped).</summary>
+	private GameObject? CreateTextButton(Transform tab, string name, UnityEngine.Events.UnityAction onClick) {
+		try {
+			var back = tab.Find("Back");
+			if (back == null) return null;
+			var go = Instantiate(back.gameObject, tab, false);
+			go.name = name;
+			foreach (var behaviour in go.GetComponentsInChildren<MonoBehaviour>(true)) {
+				if (behaviour == null) continue;
+				string ns = behaviour.GetType().Namespace ?? "";
+				// keep Unity UI and TextMeshPro; drop the game's menu scripts that would run BACK
+				if (ns.StartsWith("UnityEngine") || ns.StartsWith("TMPro")) continue;
+				DestroyImmediate(behaviour);
+			}
+			var button = go.GetComponent<Button>() ?? go.AddComponent<Button>();
+			button.onClick = new Button.ButtonClickedEvent();
+			button.onClick.AddListener(onClick);
+			go.transform.SetAsLastSibling();
+			return go;
+		} catch (Exception ex) {
+			MPMain.LogError($"[LobbySync] button {name}: {ex}");
+			return null;
+		}
+	}
+
+	private void OnModeClicked() {
+		if (!MPSteamworks.IsHost || !InLobbyPhase) return;
+		WKMPMod.World.CoopTeams.SetMode(!WKMPMod.World.CoopTeams.TeamMode);
+		RefreshTeamButtons();
+	}
+
+	private void OnTeamClicked() {
+		if (!WKMPMod.World.CoopTeams.TeamMode || !InLobbyPhase) return;
+		WKMPMod.World.CoopTeams.CycleOwnTeam();
+		RefreshTeamButtons();
+	}
+
+	private void RefreshTeamButtons() {
+		bool teams = WKMPMod.World.CoopTeams.TeamMode;
+		if (_modeButton != null) {
+			SetButtonText(_modeButton, Localization.Get(teams ? "LobbySync.ModeTeams" : "LobbySync.ModeSolo"));
+			var b = _modeButton.GetComponent<Button>();
+			if (b != null) b.interactable = MPSteamworks.IsHost;
+		}
+		if (_teamButton != null) {
+			_teamButton.SetActive(teams);
+			string team = WKMPMod.World.CoopTeams.TeamOf(MPSteamworks.UserSteamId);
+			SetButtonText(_teamButton, team == ""
+				? Localization.Get("LobbySync.NoTeam")
+				: Localization.Get("LobbySync.Team", team));
+		}
+	}
+
+	private static void SetButtonText(GameObject go, string text) {
+		var label = go.GetComponentInChildren<TMP_Text>(true);
+		if (label != null) label.text = text;
 	}
 
 	private void RefreshAvatars() {
@@ -567,6 +664,8 @@ public class LobbySync : MonoSingleton<LobbySync> {
 				|| steamworks.GetMemberData(id, MPKeys.READY) == "1";
 			var check = avatar.transform.Find("Ready")?.gameObject;
 			if (check != null) check.SetActive(ready);
+			var teamLabel = avatar.transform.Find("Team")?.GetComponent<TMP_Text>();
+			if (teamLabel != null) teamLabel.text = WKMPMod.World.CoopTeams.Label(id);
 
 			var background = avatar.GetComponent<Image>();
 			if (background != null) {
@@ -631,6 +730,21 @@ public class LobbySync : MonoSingleton<LobbySync> {
 		check.alignment = TextAlignmentOptions.BottomRight;
 		check.raycastTarget = false;
 		checkGo.SetActive(false);
+
+		var teamGo = new GameObject("Team", typeof(RectTransform), typeof(TextMeshProUGUI));
+		teamGo.transform.SetParent(go.transform, false);
+		var teamRect = (RectTransform)teamGo.transform;
+		teamRect.anchorMin = new Vector2(0f, 1f);
+		teamRect.anchorMax = new Vector2(0f, 1f);
+		teamRect.pivot = new Vector2(0f, 1f);
+		teamRect.anchoredPosition = new Vector2(2f, -2f);
+		teamRect.sizeDelta = new Vector2(20f, 20f);
+		var teamText = teamGo.GetComponent<TextMeshProUGUI>();
+		if (font != null) teamText.font = font;
+		teamText.fontSize = 18f;
+		teamText.color = new Color(1f, 0.85f, 0.3f, 1f);
+		teamText.alignment = TextAlignmentOptions.TopLeft;
+		teamText.raycastTarget = false;
 
 		return go;
 	}
@@ -882,7 +996,7 @@ public class LobbySync : MonoSingleton<LobbySync> {
 					MPSteamworks.Instance.SetMemberData(MPKeys.READY, "0");
 					if (UiOpen) {
 						ApplyHostSettingsFromLobby();
-					} else if (!ReturningToLobby
+					} else if (!ReturningToLobby && !CL_GameManager.runHasEnded
 						&& SceneManager.GetActiveScene().name != "Main-Menu") {
 						// the host ended the run: follow to the lobby
 						ReturningToLobby = true;

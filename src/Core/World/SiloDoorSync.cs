@@ -43,6 +43,7 @@ public class SiloDoorSync : Singleton<SiloDoorSync>, ISyncModule {
 	private readonly HashSet<ulong> _closed = new();
 
 	private UT_TriggerZone? _phantomZone;
+	private readonly TickTimer _recheckTick = new TickTimer(1f, true);
 
 	public string ModuleName => "SiloDoor";
 	public bool IsEnabled { get; set; } = true;
@@ -52,6 +53,8 @@ public class SiloDoorSync : Singleton<SiloDoorSync>, ISyncModule {
 	#region[ISyncModule]
 
 	public void ReadyUpdate(float deltaTime) {
+		// host: the last player below may die, leave, finish or take a shortcut without crossing; close then too
+		if (MPSteamworks.IsHost && _passed.Count > 0 && _recheckTick.TryTick()) RecheckOpenDoors();
 		if (!MassSync.PhantomOwnership) return;
 		var player = ENT_Player.GetPlayer();
 		// the trap object is unloaded on a level change; the door never reopens, so the phantom only ends on death
@@ -155,6 +158,21 @@ public class SiloDoorSync : Singleton<SiloDoorSync>, ISyncModule {
 		if (!_doorY.TryGetValue(key, out float doorY)) _doorY[key] = doorY = reportedY;
 		if (!_passed.TryGetValue(key, out var crossed)) _passed[key] = crossed = new HashSet<IDType>();
 		crossed.Add(playerId);
+		TryClose(key);
+	}
+
+	private void RecheckOpenDoors() {
+		try {
+			foreach (var key in new List<ulong>(_passed.Keys)) {
+				if (!_closed.Contains(key)) TryClose(key);
+			}
+		} catch (Exception ex) {
+			MPMain.LogError($"[DoorSync] recheck: {ex}");
+		}
+	}
+
+	private void TryClose(ulong key) {
+		if (!_passed.TryGetValue(key, out var crossed) || !_doorY.TryGetValue(key, out float doorY)) return;
 		if (!AllLivingPassed(crossed, doorY)) return;
 		_closed.Add(key);
 		CloseLocal(key);
@@ -184,6 +202,8 @@ public class SiloDoorSync : Singleton<SiloDoorSync>, ISyncModule {
 		foreach (var id in MPSteamworks.Instance.MemberIDs) {
 			if (crossed.Contains(id)) continue;
 			if (IsDead(id)) continue;
+			// finished or quit to the menu: no longer in the run
+			if (GhostSync.IsOutOfRun(id)) continue;
 			if (id == MPSteamworks.UserSteamId) {
 				if (MassSync.LocalOwnership) continue;
 				var player = ENT_Player.GetPlayer();

@@ -61,6 +61,10 @@ public class Patch_UT_GameStateController_LoadMainMenu {
 	static void Prefix() {
 		if (!MPCore.IsInLobby) return;
 		LobbySync.ReturningToLobby = true;
+		// a player that finished (or quit) must not end the run for players still in it:
+		// the host hands the lobby to a member that is still playing, and the lobby phase stays "run"
+		if (MPSteamworks.IsHost && !WKMPMod.World.GhostSync.RunOver && LobbySync.Instance != null
+			&& LobbySync.Instance.HandOffHostIfOthersPlay()) return;
 		LobbySync.Instance?.PrepareReturnToLobby();
 	}
 }

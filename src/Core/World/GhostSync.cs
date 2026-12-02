@@ -23,8 +23,14 @@ namespace WKMPMod.World;
 /// The host owns the ghost set and the team death counter. Every death is reported to the host: a ghost death is
 /// added to the set, a disk-save death is removed from it (that player comes back through the vanilla revive
 /// sequence). A ghost gets a free camera that follows living players; a living player can revive a ghost at a rest
-/// room station for <c>10 x team deaths</c> roaches (capped at 99). The revived player is loaded from the save
-/// captured at death with the original disk wipe rules, without reloading the world.
+/// room station for <c>10 x deaths of the reviver's team</c> roaches (capped at 99, see <see cref="CoopTeams"/>),
+/// paid from the reviver's wallet. The revived player is loaded from the save captured at death with the original
+/// disk wipe rules, without reloading the world.
+/// </para>
+/// <para>
+/// The run is over when every member is a ghost, waits in the late-join lobby, or has left the run (finished and
+/// sits at the score screen / main menu), and at least one ghost is left. Then the ghosts get the vanilla game-over
+/// sequence. A player that finishes does not end the run for the others.
 /// </para>
 /// <para>
 /// Iron Knuckle always produces ghosts and forbids revival. A disk save is used only when its respawn point is not
@@ -50,8 +56,16 @@ public class GhostSync : Singleton<GhostSync>, ISyncModule {
 	private readonly HashSet<IDType> _ghosts = new();
 	private readonly TickTimer _stateTick = new TickTimer(STATE_INTERVAL, true);
 
-	private ushort _teamDeaths;
+	// deaths per wallet key (team, or the player alone) in this run
+	private readonly Dictionary<string, int> _deaths = new();
 	private bool _allDead;
+	// host: members that were seen inside this run (so a member still loading is not "out of the run")
+	private readonly HashSet<IDType> _everInRun = new();
+	private string _publishedInRun = "";
+	private readonly TickTimer _inRunTick = new TickTimer(0.5f, true);
+
+	/// <summary>Member data: "1" while the member plays the run (alive or ghost), "0" once it left it.</summary>
+	public const string MEMBER_IN_RUN = "in run";
 	private bool _dirty;
 	private bool _ended;
 
@@ -118,8 +132,22 @@ public class GhostSync : Singleton<GhostSync>, ISyncModule {
 
 	public static int GhostCount => Instance._ghosts.Count;
 
-	/// <summary>Revive price: 10 x team deaths, capped at 99.</summary>
-	public static int Price => Mathf.Min(99, Instance._teamDeaths * 10);
+	/// <summary>Revive price for the local player as the reviver: 10 x its team's deaths, capped at 99.</summary>
+	public static int Price => PriceFor(MPSteamworks.UserSteamId);
+
+	public static int PriceFor(IDType reviver) {
+		Instance._deaths.TryGetValue(CoopTeams.KeyOf(reviver), out int deaths);
+		return Mathf.Min(99, deaths * 10);
+	}
+
+	/// <summary>The member left the run (finished or quit to the menu); it no longer counts as a living player.</summary>
+	public static bool IsOutOfRun(IDType id) {
+		try {
+			return MPSteamworks.Instance.GetMemberData(id, MEMBER_IN_RUN) == "0";
+		} catch {
+			return false;
+		}
+	}
 
 	public static List<IDType> GhostIds {
 		get {
@@ -191,6 +219,24 @@ public class GhostSync : Singleton<GhostSync>, ISyncModule {
 		EventBusNet.OnLobbyHostChanged += OnLobbyHostChanged;
 	}
 
+	public void ReadyUpdate(float deltaTime) {
+		if (!MPCore.IsInLobby || !_inRunTick.TryTick()) return;
+		try {
+			string inRun = CL_GameManager.gMan != null && !CL_GameManager.runHasEnded ? "1" : "0";
+			if (inRun != _publishedInRun || MPSteamworks.Instance.GetMemberData(MPSteamworks.UserSteamId, MEMBER_IN_RUN) != inRun) {
+				_publishedInRun = inRun;
+				MPSteamworks.Instance.SetMemberData(MEMBER_IN_RUN, inRun);
+			}
+			if (!MPSteamworks.IsHost || CL_GameManager.gMan == null) return;
+			foreach (var id in MPSteamworks.Instance.MemberIDs) {
+				if (MPSteamworks.Instance.GetMemberData(id, MEMBER_IN_RUN) == "1") _everInRun.Add(id);
+			}
+			RecomputeAllDead();
+		} catch (Exception ex) {
+			MPMain.LogError($"[GhostSync] in-run flag: {ex}");
+		}
+	}
+
 	public void SyncUpdate(float deltaTime) {
 		if (!MPCore.CanSync) return;
 		if (PendingLateJoin) UpdateLateJoin();
@@ -218,7 +264,8 @@ public class GhostSync : Singleton<GhostSync>, ISyncModule {
 	private void ResetRun() {
 		_ghosts.Clear();
 		_lateJoiners.Clear();
-		_teamDeaths = 0;
+		_deaths.Clear();
+		_everInRun.Clear();
 		_allDead = false;
 		_dirty = false;
 		_ended = false;
@@ -392,7 +439,7 @@ public class GhostSync : Singleton<GhostSync>, ISyncModule {
 		else _ghosts.Remove(id);
 
 		if (MPSteamworks.IsHost) {
-			_teamDeaths++;
+			AddDeath(id);
 			RecomputeAllDead();
 			_dirty = true;
 		} else {
@@ -489,7 +536,7 @@ public class GhostSync : Singleton<GhostSync>, ISyncModule {
 				bool ghost = reader.GetBool();
 				if (ghost) _ghosts.Add(senderId);
 				else _ghosts.Remove(senderId);
-				_teamDeaths++;
+				AddDeath(senderId);
 				RecomputeAllDead();
 				_dirty = true;
 				ReviveUI.Refresh();
@@ -498,20 +545,25 @@ public class GhostSync : Singleton<GhostSync>, ISyncModule {
 
 			if (kind == KIND_STATE) {
 				if (MPSteamworks.IsHost) return;
-				ushort deaths = reader.GetUShort();
+				byte teams = reader.GetByte();
+				var deaths = new Dictionary<string, int>();
+				for (int i = 0; i < teams; i++) deaths[reader.GetString()] = reader.GetUShort();
 				byte flags = reader.GetByte();
 				byte count = reader.GetByte();
 				var ids = new List<IDType>(count);
 				for (int i = 0; i < count; i++) ids.Add(reader.GetULong());
 				bool allDead = (flags & FLAG_ALL_DEAD) != 0;
 
-				bool changed = deaths != _teamDeaths || allDead != _allDead || _ghosts.Count != ids.Count;
+				bool changed = allDead != _allDead || _ghosts.Count != ids.Count
+					|| deaths.Count != _deaths.Count
+					|| deaths.Any(kv => !_deaths.TryGetValue(kv.Key, out int d) || d != kv.Value);
 				if (!changed) {
 					foreach (var id in ids) {
 						if (!_ghosts.Contains(id)) { changed = true; break; }
 					}
 				}
-				_teamDeaths = deaths;
+				_deaths.Clear();
+				foreach (var kv in deaths) _deaths[kv.Key] = kv.Value;
 				_allDead = allDead;
 				if (changed) {
 					_ghosts.Clear();
@@ -550,7 +602,12 @@ public class GhostSync : Singleton<GhostSync>, ISyncModule {
 		try {
 			var writer = GetWriter(MPSteamworks.UserSteamId, MPProtocol.BroadcastId, PacketType.WorldStateSync);
 			writer.Put(KIND_STATE);
-			writer.Put(_teamDeaths);
+			var deaths = _deaths.Take(255).ToList();
+			writer.Put((byte)deaths.Count);
+			foreach (var kv in deaths) {
+				writer.Put(kv.Key);
+				writer.Put((ushort)Math.Min(kv.Value, ushort.MaxValue));
+			}
 			writer.Put((byte)(_allDead ? FLAG_ALL_DEAD : 0));
 			byte count = (byte)Math.Min(_ghosts.Count, 255);
 			writer.Put(count);
@@ -571,11 +628,10 @@ public class GhostSync : Singleton<GhostSync>, ISyncModule {
 		if (!_ghosts.Contains(target)) return;
 		if (_ghosts.Contains(requester)) return; // the dead cannot revive
 
-		int price = Price;
-		if (CL_GameManager.GetRoaches() < price) return;
+		// the requester checked its own wallet; it pays on KIND_REVIVE (team wallet or personal)
+		int price = PriceFor(requester);
 		_ghosts.Remove(target);
 		RecomputeAllDead();
-		if (price > 0) CL_GameManager.AddRoaches(-price);
 
 		var writer = GetWriter(MPSteamworks.UserSteamId, MPProtocol.BroadcastId, PacketType.WorldStateSync);
 		writer.Put(KIND_REVIVE);
@@ -598,12 +654,22 @@ public class GhostSync : Singleton<GhostSync>, ISyncModule {
 		bool wasGhost = _ghosts.Remove(target);
 		if (target == MPSteamworks.UserSteamId) LocalRevive(pos, yaw, hasPos);
 		if (requester == MPSteamworks.UserSteamId) {
+			if (price > 0) CL_GameManager.AddRoaches(-price);
 			MPCore.SystemMessage($"Revived {NameOf(target)} for {price} roaches.",
 				UIDisplayType.TipHeader, 5f);
 		}
 		if (_pendingTarget == target) _pendingTarget = 0;
 		if (wasGhost) ReviveUI.Refresh();
 	}
+
+	private void AddDeath(IDType id) {
+		string key = CoopTeams.KeyOf(id);
+		_deaths.TryGetValue(key, out int d);
+		_deaths[key] = d + 1;
+	}
+
+	/// <summary>The run is over for everyone (all ghosts, waiting or gone).</summary>
+	public static bool RunOver => Instance._allDead || Instance._ended;
 
 	private void RecomputeAllDead() {
 		bool all = false;
@@ -612,8 +678,14 @@ public class GhostSync : Singleton<GhostSync>, ISyncModule {
 			if (members != null && members.Count > 0) {
 				all = true;
 				foreach (var id in members) {
-					if (!_ghosts.Contains(id) && !_lateJoiners.Contains(id)) { all = false; break; }
+					if (_ghosts.Contains(id) || _lateJoiners.Contains(id)) continue;
+					// finished (score screen) or quit to the menu; a member still loading is not counted as out
+					if (_everInRun.Contains(id) && IsOutOfRun(id)) continue;
+					all = false;
+					break;
 				}
+				// no ghost left: everyone finished on their own, there is nobody to end the run for
+				if (all && _ghosts.Count == 0) all = false;
 			}
 		} catch (Exception ex) {
 			MPMain.LogError($"[GhostSync] all dead check: {ex}");
@@ -628,7 +700,7 @@ public class GhostSync : Singleton<GhostSync>, ISyncModule {
 		if (_ended) return;
 		_ended = true;
 		GhostCamera.Stop();
-		MPMain.LogInfo("[GhostSync] all players are ghosts, ending the run");
+		MPMain.LogInfo("[GhostSync] no living players left in the run, ending it for the ghosts");
 		if (MPCore.Instance != null) MPCore.Instance.StartCoroutine(EndRunAfterDelay());
 	}
 

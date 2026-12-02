@@ -126,6 +126,8 @@ public class MPGameModeManager {
 		if (data.seed is int value) 
 			WorldLoader.SetPresetSeed(value.ToString());
 		// 新一局: 主机重置客户端种子纪元 (所有当前成员从第一关开始生效)
+		// a new run: team wallets start empty (a late joiner keeps the running wallets)
+		if (resetEpochs) WKMPMod.World.WalletSync.ResetWallets();
 		if (resetEpochs && data.seed is int runSeed && MPSteamworks.IsHost)
 			WKMPMod.World.SeedSplit.Instance.HostResetForRun(runSeed);
 		// 设置为已经初始化地图

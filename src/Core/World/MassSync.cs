@@ -61,8 +61,10 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 	// Event origin: deliberate actions apply immediately and are never deduplicated; automatic trigger sources are
 	// applied once (the first player wins), and zone-entry raises additionally wait for the team.
 	private const byte SOURCE_DELIBERATE = 0;
-	private const byte SOURCE_ZONE = 1;
+	private const byte SOURCE_ZONE = 1;          // runOnce trigger zone: applied once (first player)
 	private const byte SOURCE_MASS_TRIGGER = 2;
+	private const byte SOURCE_ZONE_REPEAT = 3;   // reusable trigger zone: applied on every entry, like vanilla
+	private const byte SOURCE_ZONE_TEAM = 4;     // reusable zone SetSpeedMult: applied by the team occupancy rule
 
 	private const byte EV_RESET = 0;
 	private const byte EV_SPEED = 1;
@@ -139,11 +141,28 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 	/// <summary>Set by the chamber patches while the local player is inside a rest chamber (the world is hidden).</summary>
 	public static bool InChamber { get; set; }
 
+	/// <summary>
+	/// The local player cannot simulate the shared mass: hidden rest chamber, paused (vanilla Update stops),
+	/// disk revive in progress (slowed time scale), or the run has ended for it (score screen).
+	/// </summary>
+	public static bool Unavailable {
+		get {
+			if (InChamber) return true;
+			try {
+				var gm = CL_GameManager.gMan;
+				if (gm == null || CL_GameManager.runHasEnded) return true;
+				return gm.isPaused || gm.IsReviving() || Time.timeScale < 0.99f;
+			} catch {
+				return false;
+			}
+		}
+	}
+
 	/// <summary>Shared mass mirrors/authority is in effect for the local player.</summary>
 	public static bool Active => SharedMode && !LocalOwnership && !PhantomOwnership;
 
 	/// <summary>The local player currently simulates the shared mass and broadcasts it.</summary>
-	public static bool IsOwner => Active && !InChamber && Instance._ownerId == MPSteamworks.UserSteamId;
+	public static bool IsOwner => Active && !Unavailable && Instance._ownerId == MPSteamworks.UserSteamId;
 
 	/// <summary>A non-owner currently mirrors the owner's state (as opposed to the timeout fallback).</summary>
 	public static bool Mirroring => Active && !IsOwner && Instance._hasState;
@@ -152,13 +171,27 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 	public static bool InMassUpdate { get; internal set; }
 
 	public static bool InZoneTrigger => _zoneDepth > 0;
+
+	// the zone currently firing on this machine
+	private static UT_TriggerZone? _zone;
+	private static bool _zoneEnter;
+	private static bool _zoneRemoteModel;
 	public static bool InMassTrigger => _massTriggerDepth > 0;
 
 	private static int _zoneDepth;
 	private static int _massTriggerDepth;
 
-	public static void PushZoneTrigger() => _zoneDepth++;
-	public static void PopZoneTrigger() => _zoneDepth = Math.Max(0, _zoneDepth - 1);
+	public static void PushZoneTrigger(UT_TriggerZone zone, Collider other, bool enter) {
+		_zoneDepth++;
+		_zone = zone;
+		_zoneEnter = enter;
+		// a remote player's model touching this client's zone must not fire goo events here
+		_zoneRemoteModel = other != null && other.GetComponentInParent<WKMPMod.Components.RemotePlayer>() != null;
+	}
+	public static void PopZoneTrigger() {
+		_zoneDepth = Math.Max(0, _zoneDepth - 1);
+		if (_zoneDepth == 0) _zone = null;
+	}
 
 	public static void PushMassTrigger() => _massTriggerDepth++;
 	public static void PopMassTrigger() => _massTriggerDepth = Math.Max(0, _massTriggerDepth - 1);
@@ -221,7 +254,7 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 	private void OnLobbyHostChanged(Friend oldHost, bool isHost) {
 		if (!isHost) return;
 		try {
-			if (LocalOwnership || PhantomOwnership || InChamber) {
+			if (LocalOwnership || PhantomOwnership || Unavailable) {
 				IDType next = PickDelegate();
 				if (next != 0) AssignOwner(next);
 				else {
@@ -262,8 +295,8 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 	/// once the host is back on the main route. Runs once a second; assignments are reliable packets.
 	/// </summary>
 	private void UpdateOwnership() {
-		if (LocalOwnership || PhantomOwnership || InChamber) {
-			// the host runs its own shortcut/phantom/chamber state; another main-route player keeps the shared mass going
+		if (LocalOwnership || PhantomOwnership || Unavailable) {
+			// the host runs its own shortcut/phantom state or cannot simulate; another main-route player keeps the mass going
 			bool ownerOk = _ownerId != MPSteamworks.UserSteamId
 				&& !IsSeparate(_ownerId) && !IsPhantom(_ownerId) && !IsChamber(_ownerId);
 			if (ownerOk) {
@@ -292,6 +325,7 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 			if (id == MPSteamworks.UserSteamId) continue;
 			if (!_progress.TryGetValue(id, out var report) || Time.unscaledTime - report.Time > PROGRESS_STALE) continue;
 			if (report.Separate || report.Phantom || report.Chamber) continue;
+			if (GhostSync.IsOutOfRun(id)) continue;
 			if (best == 0 || id < best) best = id;
 		}
 		return best;
@@ -334,6 +368,7 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 		// The shared mass survives the host's own level loads: keep _state/_hasState and only drop transient data.
 		_progress.Clear();
 		_seenEvents.Clear();
+		_teamZones.Clear();
 		_pendingRaise = null;
 		_teamLevel = null;
 		InChamber = false;
@@ -362,22 +397,37 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 	public void HandlePacket(IDType senderId, DataReader reader) {
 		try {
 			byte kind = reader.GetByte();
-			// GhostSync and SeedSplit use kinds above the wallet range
-			if (kind == GhostSync.KIND_LATE_JOIN) {
-				GhostSync.Instance.HandlePacket(senderId, kind, reader);
-				return;
-			}
-			if (kind == SeedSplit.KIND_VENDOR_BREAK) {
-				SeedSplit.HandleVendorPacket(reader);
-				return;
-			}
-			if (kind >= WalletSync.KIND_DELTA) {
-				WalletSync.Instance.HandlePacket(senderId, kind, reader);
-				return;
-			}
-			if (kind >= GhostSync.KIND_DEATH) {
-				GhostSync.Instance.HandlePacket(senderId, kind, reader);
-				return;
+			// one channel (WorldStateSync) for every co-op module; route each kind explicitly
+			switch (kind) {
+				case GhostSync.KIND_DEATH:
+				case GhostSync.KIND_STATE:
+				case GhostSync.KIND_REVIVE_REQ:
+				case GhostSync.KIND_REVIVE:
+				case GhostSync.KIND_LATE_JOIN:
+					GhostSync.Instance.HandlePacket(senderId, kind, reader);
+					return;
+				case WalletSync.KIND_DELTA:
+				case WalletSync.KIND_STATE:
+				case WalletSync.KIND_UPGRADES:
+				case WalletSync.KIND_UPGRADE:
+					WalletSync.Instance.HandlePacket(senderId, kind, reader);
+					return;
+				case SeedSplit.KIND_VENDOR_BREAK:
+					SeedSplit.HandleVendorPacket(reader);
+					return;
+				case SeedSplit.KIND_ROACH_KILL:
+					SeedSplit.HandleRoachKill(reader);
+					return;
+				case KIND_STATE:
+				case KIND_PROGRESS:
+				case KIND_EVENT:
+				case KIND_OWNER:
+				case KIND_DOOR_CROSS:
+				case KIND_DOOR_CLOSE:
+					break;
+				default:
+					MPMain.LogWarning($"[MassSync] unknown WorldStateSync kind {kind}");
+					return;
 			}
 			if (kind == KIND_STATE) {
 				IDType owner = _ownerId != 0 ? _ownerId : MPSteamworks.Instance.HostSteamId;
@@ -417,6 +467,16 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 				byte source = reader.GetByte();
 				byte ev = reader.GetByte();
 				float value = reader.GetFloat();
+				bool enter = reader.GetBool();
+				if (source == SOURCE_ZONE_TEAM) {
+					UpdateTeamZone(senderId, key, enter, value);
+					return;
+				}
+				if (source == SOURCE_ZONE_REPEAT) {
+					// reusable zones fire for every player, as in vanilla; raises still wait for the team
+					ApplyEvent(SOURCE_ZONE, ev, value);
+					return;
+				}
 				if (source != SOURCE_DELIBERATE && !TryMarkSeen(key)) return;
 				ApplyEvent(source, ev, value);
 				return;
@@ -472,7 +532,7 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 		byte flags = 0;
 		if (LocalOwnership) flags |= PROGRESS_SEPARATE;
 		if (PhantomOwnership) flags |= PROGRESS_PHANTOM;
-		if (InChamber) flags |= PROGRESS_CHAMBER;
+		if (Unavailable) flags |= PROGRESS_CHAMBER;
 		writer.Put(flags);
 		MPSteamworks.Instance.Broadcast(writer, SendType.Unreliable);
 	}
@@ -497,7 +557,15 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 	/// </summary>
 	public bool BeforeControllerEvent(UT_GooController controller, MethodBase method, object[] args) {
 		if (!Active) return true;
-		byte source = InZoneTrigger ? SOURCE_ZONE : (InMassTrigger ? SOURCE_MASS_TRIGGER : SOURCE_DELIBERATE);
+		if (InZoneTrigger && _zoneRemoteModel) return false;
+		byte source = SOURCE_DELIBERATE;
+		ulong zoneKey = 0;
+		if (InZoneTrigger && _zone != null) {
+			source = _zone.runOnce ? SOURCE_ZONE : SOURCE_ZONE_REPEAT;
+			zoneKey = MPUtil.Hash64(MPUtil.BuildFullPath(_zone.transform));
+		} else if (InMassTrigger) {
+			source = SOURCE_MASS_TRIGGER;
+		}
 		string name = method.Name;
 
 		byte ev;
@@ -565,8 +633,21 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 			default:
 				return true;
 		}
+		if (source == SOURCE_ZONE_REPEAT && ev == EV_SPEED_MULT) {
+			source = SOURCE_ZONE_TEAM;
+			key = zoneKey;
+		}
+		bool enter = _zoneEnter;
 
 		if (IsOwner) {
+			if (source == SOURCE_ZONE_TEAM) {
+				UpdateTeamZone(MPSteamworks.UserSteamId, key, enter, value);
+				return false;
+			}
+			if (source == SOURCE_ZONE_REPEAT) {
+				ApplyEvent(SOURCE_ZONE, ev, value);
+				return false;
+			}
 			if (source == SOURCE_DELIBERATE) {
 				// a deliberate height change (or a reset) supersedes any scripted raise that is still waiting
 				if (height || ev == EV_RESET) _pendingRaise = null;
@@ -581,11 +662,11 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 
 		// not mirroring: this player timed out or was never in shared mode, so let its own scripted events run
 		if (!Mirroring) return true;
-		SendEvent(key, source, ev, value);
+		SendEvent(key, source, ev, value, enter);
 		return false;
 	}
 
-	private void SendEvent(ulong key, byte source, byte ev, float value) {
+	private void SendEvent(ulong key, byte source, byte ev, float value, bool enter) {
 		IDType owner = _ownerId != 0 ? _ownerId : MPSteamworks.Instance.HostSteamId;
 		if (owner == MPSteamworks.UserSteamId) return;
 		var writer = GetWriter(MPSteamworks.UserSteamId, owner, PacketType.WorldStateSync);
@@ -594,6 +675,7 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 		writer.Put(source);
 		writer.Put(ev);
 		writer.Put(value);
+		writer.Put(enter);
 		SteamId ownerId = owner;
 		MPSteamworks.Instance.SendToPeer(ownerId, writer, SendType.Reliable);
 	}
@@ -733,14 +815,77 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 		foreach (var kvp in RPManager.Instance.Players) {
 			var container = kvp.Value;
 			if (container == null || container.IsDead || container.PlayerObject == null) continue;
-			if (IsSeparate(kvp.Key)) continue;
+			if (IsSeparate(kvp.Key) || GhostSync.IsOutOfRun(kvp.Key)) continue;
 			alive++;
 			if (bounds.Contains(zone.transform.InverseTransformPoint(container.PlayerObject.transform.position))) inside++;
 		}
 		if (alive == 0) return;
-		float fraction = alive <= 2 ? 0.5f : (alive == 3 ? 2f / 3f : 0.75f);
-		if (inside < Mathf.CeilToInt(alive * fraction)) return;
+		if (inside < RequiredInside(alive)) return;
 		floor.SetUpdateSpeedMultiplier(zone.speedMultiplier);
+	}
+
+	/// <summary>Players needed inside a team zone: half of 2, 2/3 of 3, 3/4 of 4 and more, rounded up.</summary>
+	public static int RequiredInside(int alive) {
+		float fraction = alive <= 2 ? 0.5f : (alive == 3 ? 2f / 3f : 0.75f);
+		return Mathf.Max(1, Mathf.CeilToInt(alive * fraction));
+	}
+
+	private sealed class TeamZone {
+		public readonly HashSet<IDType> Inside = new();
+		public float EnterValue = 1f;
+		public float ExitValue = 1f;
+		public bool Applied;
+	}
+
+	// reusable SetSpeedMult zones (secret rooms, slow zones): key = trigger path
+	private readonly Dictionary<ulong, TeamZone> _teamZones = new();
+
+	/// <summary>Owner: a player entered or left a reusable SetSpeedMult zone.</summary>
+	private void UpdateTeamZone(IDType player, ulong zoneKey, bool enter, float value) {
+		if (!_teamZones.TryGetValue(zoneKey, out var zone)) _teamZones[zoneKey] = zone = new TeamZone();
+		if (enter) {
+			zone.EnterValue = value;
+			zone.Inside.Add(player);
+		} else {
+			zone.ExitValue = value;
+			zone.Inside.Remove(player);
+		}
+		EvaluateTeamZone(zone);
+	}
+
+	private void EvaluateTeamZone(TeamZone zone) {
+		var floor = DEN_DeathFloor.instance;
+		if (floor == null) return;
+		int alive = LivingMainRouteCount();
+		bool on = alive > 0 && zone.Inside.Count >= RequiredInside(alive);
+		if (on == zone.Applied) return;
+		zone.Applied = on;
+		SpeedMultRef(floor) = on ? zone.EnterValue : zone.ExitValue;
+	}
+
+	/// <summary>Owner, every frame: dead, gone, finished or shortcut players no longer hold a zone.</summary>
+	private void PruneTeamZones() {
+		if (_teamZones.Count == 0) return;
+		foreach (var zone in _teamZones.Values) {
+			zone.Inside.RemoveWhere(id => !IsLivingMainRoute(id));
+			EvaluateTeamZone(zone);
+		}
+	}
+
+	private bool IsLivingMainRoute(IDType id) {
+		if (id == MPSteamworks.UserSteamId) {
+			var local = ENT_Player.GetPlayer();
+			return local != null && !local.IsDead() && !LocalOwnership && !CL_GameManager.runHasEnded;
+		}
+		if (!MPSteamworks.Instance.MemberIDs.Contains(id)) return false;
+		if (IsSeparate(id) || GhostSync.IsOutOfRun(id)) return false;
+		return RPManager.Instance.Players.TryGetValue(id, out var c) && c != null && !c.IsDead;
+	}
+
+	private int LivingMainRouteCount() {
+		int n = 0;
+		foreach (var id in MPSteamworks.Instance.MemberIDs) if (IsLivingMainRoute(id)) n++;
+		return n;
 	}
 
 	#endregion
@@ -774,6 +919,7 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 			// speed growth check compares it against the team average instead of the leader
 			floor.playerEaseHeight = Mathf.Max(0f, frame.Ease + (_teamTravelMax - _teamTravelAvg));
 			UpdatePendingRaise(floor);
+			PruneTeamZones();
 			InMassUpdate = true;
 			frame.Valid = true;
 		} catch (Exception ex) {
@@ -838,7 +984,7 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 	private void ComputeTeam(DEN_DeathFloor floor) {
 		_memberCount = Mathf.Max(1, MPSteamworks.Instance.MemberIDs?.Count ?? 1);
 		var local = ENT_Player.GetPlayer();
-		bool localAlive = local != null && !local.IsDead();
+		bool localAlive = local != null && !local.IsDead() && !CL_GameManager.runHasEnded;
 		float localY = local != null ? local.transform.position.y : floor.transform.position.y;
 		float localTravel = CL_GameManager.GetPlayerTravelDistance();
 		int localOrdinal = LocalOrdinal();
@@ -861,6 +1007,8 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 		foreach (var kvp in RPManager.Instance.Players) {
 			var container = kvp.Value;
 			if (container == null || !container.IsModelReady || container.IsDead || container.PlayerObject == null) continue;
+			// finished or quit: its model may still stand at the last position
+			if (GhostSync.IsOutOfRun(kvp.Key)) continue;
 			bool fresh = _progress.TryGetValue(kvp.Key, out var report) && Time.unscaledTime - report.Time <= PROGRESS_STALE;
 			// a player on a shortcut is in another coordinate frame and does not take part in the shared mass
 			if (fresh && report.Separate) continue;
@@ -977,6 +1125,7 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 			if (kvp.Value.Separate) continue;
 			if (!RPManager.Instance.Players.TryGetValue(kvp.Key, out var container)
 				|| container == null || container.IsDead) continue;
+			if (GhostSync.IsOutOfRun(kvp.Key)) continue;
 			sum += id switch {
 				"massResist" => kvp.Value.Resist,
 				"massSpeedMult" => kvp.Value.SpeedMult,
@@ -1197,7 +1346,7 @@ public static class Patch_MassSync_GooController {
 // Automatic trigger-zone events are deduplicated and their height raises wait for the team.
 [HarmonyPatch(typeof(UT_TriggerZone), "OnTriggerEnter")]
 public static class Patch_MassSync_ZoneEnter {
-	private static void Prefix() => MassSync.PushZoneTrigger();
+	private static void Prefix(UT_TriggerZone __instance, Collider other) => MassSync.PushZoneTrigger(__instance, other, true);
 	private static Exception? Finalizer(Exception? __exception) {
 		MassSync.PopZoneTrigger();
 		return __exception;
@@ -1206,7 +1355,7 @@ public static class Patch_MassSync_ZoneEnter {
 
 [HarmonyPatch(typeof(UT_TriggerZone), "OnTriggerExit")]
 public static class Patch_MassSync_ZoneExit {
-	private static void Prefix() => MassSync.PushZoneTrigger();
+	private static void Prefix(UT_TriggerZone __instance, Collider other) => MassSync.PushZoneTrigger(__instance, other, false);
 	private static Exception? Finalizer(Exception? __exception) {
 		MassSync.PopZoneTrigger();
 		return __exception;
@@ -1266,3 +1415,39 @@ public static class Patch_MassSync_ChamberLeave {
 }
 
 #endregion
+
+// Perk descriptions show the team value of mass buffs: base / (N / 2), the same factor EffectiveBuff applies.
+[HarmonyPatch(typeof(Perk), nameof(Perk.GetDescription))]
+public static class Patch_MassSync_PerkDescription {
+	private static readonly string[] MassBuffs = { "massResist", "massSpeedMult", "massSlow" };
+
+	private static void Prefix(Perk __instance, out List<(BuffContainer.Buff buff, float amount)>? __state) {
+		__state = null;
+		try {
+			if (!MassSync.SharedMode) return;
+			int members = Mathf.Max(1, MPSteamworks.Instance?.MemberIDs?.Count ?? 1);
+			if (members <= 2) return; // factor 2/N is 1 for two players
+			float factor = 2f / members;
+			// GetDescription switches to the player's own copy of the perk when it has one; scale both
+			var perks = new List<Perk> { __instance };
+			var owned = ENT_Player.GetPlayer()?.GetPerk(__instance.id);
+			if (owned != null && owned != __instance) perks.Add(owned);
+			foreach (var perk in perks) {
+				if (perk?.buff?.buffs == null) continue;
+				foreach (var buff in perk.buff.buffs) {
+					if (buff == null || Array.IndexOf(MassBuffs, buff.id) < 0) continue;
+					__state ??= new List<(BuffContainer.Buff, float)>();
+					__state.Add((buff, buff.maxAmount));
+					buff.maxAmount *= factor;
+				}
+			}
+		} catch (Exception ex) {
+			MPMain.LogError($"[MassSync] perk description: {ex}");
+		}
+	}
+
+	private static Exception? Finalizer(Exception? __exception, List<(BuffContainer.Buff buff, float amount)>? __state) {
+		if (__state != null) foreach (var (buff, amount) in __state) buff.maxAmount = amount;
+		return __exception;
+	}
+}
