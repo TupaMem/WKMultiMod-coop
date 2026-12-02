@@ -65,6 +65,7 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 	private const byte SOURCE_MASS_TRIGGER = 2;
 	private const byte SOURCE_ZONE_REPEAT = 3;   // reusable trigger zone: applied on every entry, like vanilla
 	private const byte SOURCE_ZONE_TEAM = 4;     // reusable zone SetSpeedMult: applied by the team occupancy rule
+	private const byte SOURCE_TIMER = 5;         // UT_Timer event: automatic, started on every client
 
 	private const byte EV_RESET = 0;
 	private const byte EV_SPEED = 1;
@@ -178,6 +179,20 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 	private static bool _zoneRemoteModel;
 	public static bool InMassTrigger => _massTriggerDepth > 0;
 
+	// the UT_Timer currently firing its events on this machine
+	private static UT_Timer? _timer;
+	private static int _timerDepth;
+
+	public static void PushTimer(UT_Timer timer) {
+		_timerDepth++;
+		_timer = timer;
+	}
+
+	public static void PopTimer() {
+		_timerDepth = Math.Max(0, _timerDepth - 1);
+		if (_timerDepth == 0) _timer = null;
+	}
+
 	private static int _zoneDepth;
 	private static int _massTriggerDepth;
 
@@ -217,6 +232,9 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 
 	private State _state;
 	private bool _hasState;
+	// client: mass vertical velocity estimated from the last two states, for extrapolation between packets
+	private float _velocity;
+	private const float MAX_EXTRAPOLATION = 0.25f;
 	private ushort _seq;
 	private float _lastStateTime;
 	// who simulates the shared mass: the host, or a main-route client while the host is on a shortcut
@@ -369,6 +387,7 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 		_progress.Clear();
 		_seenEvents.Clear();
 		_teamZones.Clear();
+		_timerSeen.Clear();
 		_pendingRaise = null;
 		_teamLevel = null;
 		InChamber = false;
@@ -387,6 +406,7 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 
 	private void ClearState() {
 		_hasState = false;
+		_velocity = 0f;
 		_teamLevel = null;
 	}
 
@@ -439,6 +459,12 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 				float speedMult = reader.GetFloat();
 				byte flags = reader.GetByte();
 				_seq = seq;
+				if (_hasState) {
+					float dt = Time.unscaledTime - _lastStateTime;
+					float dy = y - _state.Y;
+					// a jump (height event, teleport) is not motion: do not extrapolate it
+					_velocity = dt > 0.001f && Mathf.Abs(dy) < 5f ? Mathf.Clamp(dy / dt, -20f, 20f) : 0f;
+				}
 				_state = new State(y, speed, speedMult,
 					(flags & FLAG_ACTIVE) != 0, (flags & FLAG_STARTED) != 0);
 				_hasState = true;
@@ -468,6 +494,11 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 				byte ev = reader.GetByte();
 				float value = reader.GetFloat();
 				bool enter = reader.GetBool();
+				float timerWindow = reader.GetFloat();
+				if (source == SOURCE_TIMER) {
+					if (TryMarkSeenTimer(key, timerWindow)) ApplyEvent(SOURCE_DELIBERATE, ev, value);
+					return;
+				}
 				if (source == SOURCE_ZONE_TEAM) {
 					UpdateTeamZone(senderId, key, enter, value);
 					return;
@@ -565,6 +596,9 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 			zoneKey = MPUtil.Hash64(MPUtil.BuildFullPath(_zone.transform));
 		} else if (InMassTrigger) {
 			source = SOURCE_MASS_TRIGGER;
+		} else if (_timerDepth > 0 && _timer != null) {
+			// a timer runs on every client that started it; its events are automatic, not a player action
+			source = SOURCE_TIMER;
 		}
 		string name = method.Name;
 
@@ -638,8 +672,18 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 			key = zoneKey;
 		}
 		bool enter = _zoneEnter;
+		float timerWindow = -1f;
+
+		if (source == SOURCE_TIMER) {
+			// a repeating timer may legitimately fire again after its period; a one-shot timer fires once per run
+			timerWindow = _timer != null && _timer.repeat ? Mathf.Max(0.5f, _timer.time * 0.5f) : -1f;
+		}
 
 		if (IsOwner) {
+			if (source == SOURCE_TIMER) {
+				if (TryMarkSeenTimer(key, timerWindow)) ApplyEvent(SOURCE_DELIBERATE, ev, value);
+				return false;
+			}
 			if (source == SOURCE_ZONE_TEAM) {
 				UpdateTeamZone(MPSteamworks.UserSteamId, key, enter, value);
 				return false;
@@ -662,11 +706,11 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 
 		// not mirroring: this player timed out or was never in shared mode, so let its own scripted events run
 		if (!Mirroring) return true;
-		SendEvent(key, source, ev, value, enter);
+		SendEvent(key, source, ev, value, enter, timerWindow);
 		return false;
 	}
 
-	private void SendEvent(ulong key, byte source, byte ev, float value, bool enter) {
+	private void SendEvent(ulong key, byte source, byte ev, float value, bool enter, float timerWindow) {
 		IDType owner = _ownerId != 0 ? _ownerId : MPSteamworks.Instance.HostSteamId;
 		if (owner == MPSteamworks.UserSteamId) return;
 		var writer = GetWriter(MPSteamworks.UserSteamId, owner, PacketType.WorldStateSync);
@@ -676,6 +720,7 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 		writer.Put(ev);
 		writer.Put(value);
 		writer.Put(enter);
+		writer.Put(timerWindow);
 		SteamId ownerId = owner;
 		MPSteamworks.Instance.SendToPeer(ownerId, writer, SendType.Reliable);
 	}
@@ -779,6 +824,18 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 	}
 
 	private bool TryMarkSeen(ulong key) => key == 0 || _seenEvents.Add(key);
+
+	private readonly Dictionary<ulong, float> _timerSeen = new();
+
+	/// <summary>Timer events: once per run (window &lt; 0) or once per window for repeating timers.</summary>
+	private bool TryMarkSeenTimer(ulong key, float window) {
+		if (key == 0) return true;
+		if (window < 0f) return _seenEvents.Add(key);
+		float now = Time.unscaledTime;
+		if (_timerSeen.TryGetValue(key, out float last) && now - last < window) return false;
+		_timerSeen[key] = now;
+		return true;
+	}
 
 	private static ulong EventKey(UT_GooController controller, string method, float a = 0f, float b = 0f) {
 		ulong h = MPUtil.Hash64(MPUtil.BuildFullPath(controller.transform));
@@ -1169,6 +1226,11 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 	public void ApplyState(DEN_DeathFloor floor) {
 		var p = floor.transform.position;
 		p.y = _state.Y;
+		// between packets the owner keeps moving; extrapolate a little so the client mass does not step
+		if (!IsOwner && _state.Active) {
+			float age = Mathf.Min(Time.unscaledTime - _lastStateTime, MAX_EXTRAPOLATION);
+			if (age > 0f) p.y += _velocity * age;
+		}
 		floor.transform.position = p;
 		floor.speed = _state.Speed;
 		SpeedMultRef(floor) = _state.SpeedMult;
@@ -1448,6 +1510,16 @@ public static class Patch_MassSync_PerkDescription {
 
 	private static Exception? Finalizer(Exception? __exception, List<(BuffContainer.Buff buff, float amount)>? __state) {
 		if (__state != null) foreach (var (buff, amount) in __state) buff.maxAmount = amount;
+		return __exception;
+	}
+}
+
+// UT_Timer events are automatic and run on every client that started the timer: deduplicate them on the owner.
+[HarmonyPatch(typeof(UT_Timer), "Update")]
+public static class Patch_MassSync_Timer {
+	private static void Prefix(UT_Timer __instance) => MassSync.PushTimer(__instance);
+	private static Exception? Finalizer(Exception? __exception) {
+		MassSync.PopTimer();
 		return __exception;
 	}
 }

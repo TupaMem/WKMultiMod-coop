@@ -142,7 +142,7 @@ public class GhostCamera : MonoBehaviour {
 				// shortcut players live in a different coordinate frame: only same-branch ghosts follow them
 				if (separate == MassSync.Instance.IsSeparate(kvp.Key)) _targets.Add(kvp.Key);
 			}
-			// known gap: a shortcut with no living player cannot be unloaded, so the ghost may watch another branch
+			// a shortcut ghost with nobody left there reloads onto the main route (GhostSync.UpdateEmptyShortcut)
 			if (_targets.Count == 0) _targets.AddRange(any);
 
 			_targets.Sort();

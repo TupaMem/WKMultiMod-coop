@@ -89,6 +89,12 @@ public class GhostSync : Singleton<GhostSync>, ISyncModule {
 	/// <summary>The local client chose JOIN RUN in the late-join lobby and must become a ghost on spawn.</summary>
 	public static bool PendingLateJoin { get; set; }
 
+	// a ghost left alone in a shortcut reloads the run on the main route; its death save survives the reload
+	private static ENT_Player.SaveData? _carriedSave;
+	private static bool _reloadingFromShortcut;
+	private float _shortcutEmptySince = -1f;
+	private const float SHORTCUT_EMPTY_DELAY = 3f;
+
 	/// <summary>The local client became host while waiting in the late-join lobby: it is not living either.</summary>
 	public static void MarkLocalLateJoinHost() {
 		try {
@@ -240,6 +246,7 @@ public class GhostSync : Singleton<GhostSync>, ISyncModule {
 	public void SyncUpdate(float deltaTime) {
 		if (!MPCore.CanSync) return;
 		if (PendingLateJoin) UpdateLateJoin();
+		UpdateEmptyShortcut();
 		if (_pendingTarget != 0 && Time.unscaledTime - _pendingTime > REQUEST_TIMEOUT) {
 			_pendingTarget = 0;
 			MPCore.SystemMessage("Revive request timed out.", UIDisplayType.TipHeader, 4f);
@@ -313,6 +320,41 @@ public class GhostSync : Singleton<GhostSync>, ISyncModule {
 	/// A client that joined mid-run loads the same seed and becomes a ghost instead of a living player.
 	/// The host adds it to the ghost set without counting a team death.
 	/// </summary>
+	/// <summary>
+	/// A ghost that died on a shortcut watches the players of that shortcut. When none of them is alive there any more,
+	/// the shortcut is unloaded on this client by reloading the run (same seed, main route) as a ghost, so it can
+	/// follow every living player and be revived at their stations.
+	/// </summary>
+	private void UpdateEmptyShortcut() {
+		if (!_localGhost || !_localGhostSeparate || _ended || PendingLateJoin) {
+			_shortcutEmptySince = -1f;
+			return;
+		}
+		bool anyoneThere = false;
+		foreach (var id in MPSteamworks.Instance.MemberIDs) {
+			if (id == MPSteamworks.UserSteamId || _ghosts.Contains(id) || IsOutOfRun(id)) continue;
+			if (MassSync.Instance.IsSeparate(id)) { anyoneThere = true; break; }
+		}
+		if (anyoneThere) {
+			_shortcutEmptySince = -1f;
+			return;
+		}
+		if (_shortcutEmptySince < 0f) {
+			_shortcutEmptySince = Time.unscaledTime;
+			return;
+		}
+		if (Time.unscaledTime - _shortcutEmptySince < SHORTCUT_EMPTY_DELAY) return;
+		var data = MPGameModeManager.CurrentData;
+		if (data == null) return;
+		_shortcutEmptySince = -1f;
+		_carriedSave = _localSave;
+		_reloadingFromShortcut = true;
+		PendingLateJoin = true;
+		MPMain.LogInfo("[GhostSync] shortcut is empty, reloading the run on the main route as a ghost");
+		// the seed epochs and wallets belong to the running run: do not reset them
+		MPGameModeManager.LoadGameMode(data, resetEpochs: false);
+	}
+
 	private void UpdateLateJoin() {
 		if (!MPCore.CanSync || CL_GameManager.gMan == null) return;
 		var local = ENT_Player.GetPlayer();
@@ -330,6 +372,17 @@ public class GhostSync : Singleton<GhostSync>, ISyncModule {
 		PendingLateJoin = false;
 		_localGhost = true;
 		_localGhostSeparate = MassSync.LocalOwnership;
+		if (_reloadingFromShortcut) {
+			// back from an emptied shortcut: keep the real death snapshot, the host already knows this ghost
+			_reloadingFromShortcut = false;
+			_localSave = _carriedSave;
+			_carriedSave = null;
+			try { local.Kill("", null); } catch (Exception ex) { MPMain.LogError($"[GhostSync] shortcut reload kill: {ex}"); }
+			GhostCamera.Begin(local);
+			ReviveUI.Refresh();
+			MPMain.LogInfo("[GhostSync] ghost reloaded on the main route");
+			return;
+		}
 		// the fresh spawn is the late joiner's "death snapshot": revive restores the starting kit and a hammer
 		CaptureLocalSave(local);
 
