@@ -1,3 +1,40 @@
+﻿# WKMultiMod co-op fork
+
+> **This is a fork.** The original mod is **[WKMultiMod](https://github.com/Shen-X-L/WKMultiMod)** by
+> **[Shen-X-L](https://github.com/Shen-X-L)** (MIT License). All credit for the multiplayer base belongs to the
+> original author and its contributors. This fork adds a co-op mode on top of it.
+
+## What this fork adds
+
+- **Seeds:** the host master seed builds the map; every player has a client seed for personal content
+  (vending stock, perk cards, Rho altar, artifact reactor). Tile loot and currency roaches are rolled per
+  player and summed, pickups stay in sync.
+- **Shared mass:** one mass for the lobby, moving like the tile midway between the fastest and the slowest living
+  player; mass buffs count for the team; scripted mass events, team speed zones.
+- **Silo doors** close after the last living player; a player locked below gets a personal phantom mass.
+- **Shortcuts:** players on a shortcut get their own mass and merge back into the main route.
+- **Ghosts and revive:** a dead player becomes a ghost (orbit camera) and can be revived at a rest-room
+  station for roaches; disk saves still work when not flooded.
+- **Lobby:** pre-run lobby on the gamemode screen, ready check, kick / host transfer, max players,
+  team or solo mode with team roach wallets, host facility upgrades, enemy scaling.
+
+Design (Russian): [docs/design-ru.md](docs/design-ru.md).
+
+## Install
+
+Every player in a lobby needs the **same build** (the lobby compares the mod version).
+
+1. Install the original mod (Simple Multi Player) with r2modman / Thunderstore, or install BepInEx manually.
+2. Download `WKMultiMod-coop-<version>.zip` from [Releases](../../releases).
+3. Extract it over the mod folder:
+   `<r2modman profile>/BepInEx/plugins/WK_Simple_Multi-Simple_Multi_Player/`
+   (manual BepInEx: `<game>/BepInEx/plugins/MP/`), replacing the files.
+4. Do not press "Update" for the mod in r2modman: it would restore the original version.
+
+---
+
+*Original README below.*
+
 # White Knuckle Multi Player Mod - White Knuckle Online MOD
 
 **[中文](README_CN.md)** | **English**
