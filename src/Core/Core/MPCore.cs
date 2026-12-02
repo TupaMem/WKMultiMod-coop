@@ -1776,8 +1776,9 @@ public class MPCore : MonoSingleton<MPCore> {
 
 		// 启动协程发送请求初始化数据
 		if (IsInLobby && !IsInitialized && !MPSteamworks.IsHost) {
-			if (LobbySync.InRunPhase) StartCoroutine(InitGamemodeRoutine());
-			else LobbySync.Instance?.ClientEnterLobby();
+			// The lobby screen is opened even when a run is already in progress: a late joiner
+			// picks trinkets there and presses JOIN RUN to enter the run as a ghost.
+			LobbySync.Instance?.ClientEnterLobby();
 		}
 
 		// 设置加入时玩家数据信息
@@ -1813,6 +1814,8 @@ public class MPCore : MonoSingleton<MPCore> {
 	private IEnumerator InitGamemodeRoutine() {
 		if (MPSteamworks.IsHost || IsInitialized || !IsInLobby) yield break;
 		if (!LobbySync.InRunPhase) yield break;
+		// a client that joined during the run chooses to enter from the late-join lobby
+		if (LobbySync.LateJoinPending) yield break;
 
 		for (int i = 0; i < 5; i++) {
 			if (!IsInLobby || IsInitialized) yield break;
@@ -1963,10 +1966,11 @@ public class MPCore : MonoSingleton<MPCore> {
 
 		// 游戏模式切换: 只有进入 run 阶段才加载场景, 大厅阶段仅同步设置
 		if (changedData.TryGetValue(MPKeys.GAMEMODE_JSON, out var gameModeValue)
-			&& LobbySync.InRunPhase)
+			&& LobbySync.InRunPhase && !LobbySync.LateJoinPending)
 			StartCoroutine(InitGamemodeRoutine());
 		if (changedData.TryGetValue(MPKeys.LOBBY_PHASE, out var phaseValue)
-			&& phaseValue == LobbySync.PHASE_RUN && MPSteamworks.IsClient && !IsInitialized)
+			&& phaseValue == LobbySync.PHASE_RUN && MPSteamworks.IsClient && !IsInitialized
+			&& !LobbySync.LateJoinPending)
 			StartCoroutine(InitGamemodeRoutine());
 
 		// 处理是否允许作弊的特殊键, 直接影响游戏机制
@@ -2032,9 +2036,15 @@ public class MPCore : MonoSingleton<MPCore> {
 	/// 处理事件总线 大厅房主变更
 	/// </summary>
 	private void HandleLobbyHostChanged(Friend steamId, bool isHost) {
-		if (isHost) {
-			_MPSteamworks.LobbyData.TryGetValue(MPKeys.ACTIVE_TEAMS, out var teams);
-			TeamRuleManager.AddActiveTeams(teams.Split(','));
+		if (!isHost) return;
+		try {
+			// the key is absent in a plain co-op lobby; migration must not throw on it
+			if (_MPSteamworks.LobbyData != null
+				&& _MPSteamworks.LobbyData.TryGetValue(MPKeys.ACTIVE_TEAMS, out var teams)
+				&& !string.IsNullOrEmpty(teams))
+				TeamRuleManager.AddActiveTeams(teams.Split(','));
+		} catch (Exception ex) {
+			MPMain.LogError($"[MPCore] host changed: {ex}");
 		}
 	}
 

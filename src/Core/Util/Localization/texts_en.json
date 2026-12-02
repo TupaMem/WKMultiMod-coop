@@ -525,6 +525,8 @@
     "Ready": "READY",
     "CancelReady": "CANCEL READY",
     "Waiting": "WAITING FOR PLAYERS",
+    "JoinRun": "JOIN RUN",
+    "RunNotReady": "The run data is not ready yet.",
     "MaxPlayers": "Max players: {0}",
     "ManageBody": "Player: {0}\nTransfer host or kick this player?",
     "ManageActions": "{0}\nChoose an action.",

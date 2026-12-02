@@ -13,7 +13,9 @@ using UnityEngine.UI;
 using WKMPMod.Core;
 using WKMPMod.Data;
 using WKMPMod.NetWork;
+using WKMPMod.Patch;
 using WKMPMod.Util;
+using WKMPMod.World;
 using static WKMPMod.Core.MPGameModeManager;
 using Color = UnityEngine.Color;
 using Image = UnityEngine.UI.Image;
@@ -46,6 +48,10 @@ public class LobbySync : MonoSingleton<LobbySync> {
 	private GameObject? _maxPlayersRow;
 	private Slider? _maxPlayersSlider;
 
+	// A client that joined while a run was already in progress waits in the lobby screen and
+	// enters the run as a ghost when it presses JOIN RUN.
+	private bool _lateJoin;
+
 	/// <summary>The lobby UI is currently open.</summary>
 	public static bool UiOpen { get; private set; }
 
@@ -60,6 +66,9 @@ public class LobbySync : MonoSingleton<LobbySync> {
 
 	/// <summary>True while the lobby is running.</summary>
 	public static bool InRunPhase => GetPhase() == PHASE_RUN;
+
+	/// <summary>The local client joined mid-run and is choosing trinkets in the late-join lobby.</summary>
+	public static bool LateJoinPending => Instance != null && Instance._lateJoin;
 
 	/// <summary>Clients cannot change the host's gamemode settings.</summary>
 	public static bool IsClientSettingsLocked => UiOpen && MPSteamworks.IsClient && InLobbyPhase;
@@ -80,6 +89,7 @@ public class LobbySync : MonoSingleton<LobbySync> {
 		if (!MPCore.IsInLobby) {
 			if (UiOpen) CloseUi();
 			ReturningToLobby = false;
+			_lateJoin = false;
 			return;
 		}
 
@@ -104,8 +114,13 @@ public class LobbySync : MonoSingleton<LobbySync> {
 		_nextPoll = Time.unscaledTime + POLL_INTERVAL;
 
 		if (InRunPhase) {
-			CloseUi();
-			return;
+			if (!_lateJoin) {
+				CloseUi();
+				return;
+			}
+		} else if (_lateJoin) {
+			// the run ended before this client entered it; the screen becomes a normal lobby
+			_lateJoin = false;
 		}
 
 		RefreshAvatars();
@@ -160,7 +175,10 @@ public class LobbySync : MonoSingleton<LobbySync> {
 	/// <summary>Client joined the Steam lobby: open the same panel the host is looking at.</summary>
 	public void ClientEnterLobby() {
 		if (MPSteamworks.IsHost || UiOpen || _entering) return;
-		if (InRunPhase) return; // late join into a run is handled by the normal gamemode routine
+		// Joined mid-run: show the lobby first, then enter as a ghost from PLAY.
+		_lateJoin = InRunPhase;
+		// tell the host this member is not living yet, or the all-dead check never fires
+		if (_lateJoin) GhostSync.NotifyLateJoinLobby();
 		StartCoroutine(OpenLobbyFromData());
 	}
 
@@ -187,7 +205,7 @@ public class LobbySync : MonoSingleton<LobbySync> {
 			for (int i = 0; i < 40; i++) {
 				if (!MPCore.IsInLobby || UiOpen) yield break;
 				string phase = GetPhase();
-				if (phase == PHASE_RUN) yield break;
+				if (phase == PHASE_RUN && !_lateJoin) yield break;
 
 				string raw = MPSteamworks.Instance._currentLobby.GetData(MPKeys.GAMEMODE_JSON);
 				if (!string.IsNullOrEmpty(raw)
@@ -254,7 +272,9 @@ public class LobbySync : MonoSingleton<LobbySync> {
 	/// <summary>PLAY was pressed in the lobby panel.</summary>
 	public void HandlePlay() {
 		if (!UiOpen) return;
-		if (MPSteamworks.IsHost) HostStartRun();
+		// a client promoted to host while still in the late-join lobby still has to enter the run
+		if (_lateJoin) JoinRunAsGhost();
+		else if (MPSteamworks.IsHost) HostStartRun();
 		else ToggleClientReady();
 	}
 
@@ -309,8 +329,54 @@ public class LobbySync : MonoSingleton<LobbySync> {
 		MPGameModeManager.LoadGameMode(data);
 	}
 
+	/// <summary>Late join: load the running seed and enter the run as a ghost.</summary>
+	private void JoinRunAsGhost() {
+		if (!_lateJoin) return;
+		string raw = MPSteamworks.Instance._currentLobby.GetData(MPKeys.GAMEMODE_JSON);
+		if (!TryParseData(raw, out var data) || data.seed == null) {
+			MPCore.SystemMessage(Localization.Get("LobbySync.RunNotReady"), UI_Manager.UIDisplayType.TipHeader, 3f);
+			return;
+		}
+
+		_lateJoin = false;
+		CloseUi();
+		GhostSync.PendingLateJoin = true;
+		try {
+			MPSteamworks.Instance.SetMemberData(MPKeys.READY, "1");
+		} catch (Exception ex) {
+			MPMain.LogError($"[LobbySync] late join ready: {ex}");
+		}
+		MPMain.LogInfo("[LobbySync] late join: loading the run as a ghost");
+		// a promoted host must not reset the running seed epochs
+		MPGameModeManager.LoadGameMode(data, resetEpochs: false);
+		StartCoroutine(ApplyJoinCommand());
+	}
+
+	/// <summary>Same host-configured join command a regular mid-lobby client runs after the world loads.</summary>
+	private IEnumerator ApplyJoinCommand() {
+		yield return new WaitUntil(() => WorldLoader.isLoaded == true || !MPCore.IsInLobby
+			|| SceneManager.GetActiveScene().name == "Main-Menu");
+		if (!MPCore.IsInLobby || SceneManager.GetActiveScene().name == "Main-Menu") yield break;
+		string cmd;
+		try {
+			cmd = MPSteamworks.Instance._currentLobby.GetData(MPKeys.JOIN_COMMAND);
+		} catch {
+			yield break;
+		}
+		if (!string.IsNullOrEmpty(cmd)) Patch_CommandConsole.ExecuteCommandForcefully(cmd);
+		// the host sent its snapshots when the P2P link opened, before this client had a world
+		try {
+			SceneItemModule.Instance.ChangeTeam();
+			EnemySyncModule.Instance.SendSnapshotRequest();
+			ClimbableSyncModule.Instance.SendChunkRequest();
+		} catch (Exception ex) {
+			MPMain.LogError($"[LobbySync] late join resync: {ex}");
+		}
+	}
+
 	private void LeaveLobby() {
 		ReturningToLobby = false;
+		_lateJoin = false;
 		CloseUi();
 
 		var screen = UI_GamemodeScreen.instance;
@@ -351,7 +417,9 @@ public class LobbySync : MonoSingleton<LobbySync> {
 			activeSettings = save?.activeSettings != null ? new List<string>(save.activeSettings) : new List<string>(),
 			// trinkets and bindings are personal in co-op; the host must not overwrite clients
 			needBindSync = false,
-			seed = seed
+			seed = seed,
+			// fixed at run start so late joiners don't change enemy counts mid-run for everyone
+			players = MPSteamworks.Instance != null ? Math.Max(1, MPSteamworks.Instance.MemberIDs.Count) : 1
 		};
 	}
 
@@ -404,7 +472,10 @@ public class LobbySync : MonoSingleton<LobbySync> {
 		if (_panel == null || _panel.playText == null) return;
 
 		var play = FindPlayButton(_panel);
-		if (MPSteamworks.IsHost) {
+		if (_lateJoin) {
+			_panel.playText.text = Localization.Get("LobbySync.JoinRun");
+			if (play != null) play.interactable = true;
+		} else if (MPSteamworks.IsHost) {
 			bool ready = AllClientsReady();
 			_panel.playText.text = ready
 				? Localization.Get("LobbySync.Play")
@@ -801,9 +872,14 @@ public class LobbySync : MonoSingleton<LobbySync> {
 			if (phase == PHASE_RUN) {
 				if (MPSteamworks.IsClient)
 					MPSteamworks.Instance.SetMemberData(MPKeys.READY, "0");
-				if (UiOpen) CloseUi();
+				// keep the late-join lobby open; everyone already in the run closes theirs
+				if (UiOpen && !_lateJoin) CloseUi();
 			} else if (phase == PHASE_LOBBY) {
+				_lateJoin = false;
+				GhostSync.PendingLateJoin = false;
 				if (MPSteamworks.IsClient) {
+					// a run ended; the next one needs a fresh READY from everyone
+					MPSteamworks.Instance.SetMemberData(MPKeys.READY, "0");
 					if (UiOpen) {
 						ApplyHostSettingsFromLobby();
 					} else if (!ReturningToLobby
@@ -824,10 +900,16 @@ public class LobbySync : MonoSingleton<LobbySync> {
 	}
 
 	private void HandleLobbyHostChanged(Friend oldHost, bool wasHost) {
+		// a still-waiting late joiner must re-announce itself to the new host
+		if (_lateJoin) {
+			if (MPSteamworks.IsHost) GhostSync.MarkLocalLateJoinHost();
+			else GhostSync.NotifyLateJoinLobby();
+		}
 		if (!UiOpen) return;
 		MPCore.SystemMessage(Localization.Get("LobbySync.HostChanged", new Friend(CurrentHostId()).Name),
 			UI_Manager.UIDisplayType.TipHeader);
-		if (MPSteamworks.IsHost) PublishHostSettings();
+		// mid-run the published seed must survive; only lobby-phase settings are republished
+		if (MPSteamworks.IsHost && InLobbyPhase) PublishHostSettings();
 		// rebuild the rows so the new host/client lock state takes effect
 		_panel?.ModeSetup();
 		if (_panel != null) BuildMaxPlayersSlider(_panel);

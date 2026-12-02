@@ -1,6 +1,7 @@
 using HarmonyLib;
 using Newtonsoft.Json;
 using Steamworks;
+using Steamworks.Data;
 using System;
 using System.Collections;
 using System.Collections.Generic;
@@ -12,6 +13,7 @@ using WKMPMod.Core;
 using WKMPMod.Data;
 using WKMPMod.NetWork;
 using WKMPMod.Util;
+using static WKMPMod.Data.MPWriterPool;
 using static WorldLoader;
 using Object = UnityEngine.Object;
 
@@ -317,9 +319,10 @@ public class SeedSplit : Singleton<SeedSplit>, ISyncModule {
 
 	#endregion
 
-	#region[Loot classification]
+	#region[Loot and enemy classification]
 
 	private static readonly Dictionary<SpawnTable, bool> _lootTables = new();
+	private static readonly Dictionary<SpawnTable, bool> _enemyTables = new();
 
 	public static bool IsLootPrefab(GameObject? prefab) {
 		if (prefab == null) return false;
@@ -327,6 +330,67 @@ public class SeedSplit : Singleton<SeedSplit>, ISyncModule {
 		if (prefab.GetComponent<DEN_Roach>() != null) return true;
 		string n = prefab.name;
 		return n.StartsWith("Prop_SupplyCrate", StringComparison.Ordinal) || n.StartsWith("Prop_FlareCrate", StringComparison.Ordinal);
+	}
+
+	/// <summary>Players at run start, fixed so a late joiner does not change enemy counts mid-run.</summary>
+	public static int RunPlayers {
+		get {
+			try {
+				var data = MPGameModeManager.CurrentData;
+				if (data != null && data.players > 0) return data.players;
+				return Mathf.Max(1, MPSteamworks.Instance?.MemberIDs?.Count ?? 1);
+			} catch {
+				return 1;
+			}
+		}
+	}
+
+	/// <summary>
+	/// Extra enemies for max(1, N/2): whole part minus the first spawn, fraction rolled from the
+	/// master seed so every client adds the same amount.
+	/// </summary>
+	public static int ExtraEnemyCount(Component owner) {
+		if (!Active || owner == null) return 0;
+		float mult = Mathf.Max(1f, RunPlayers / 2f);
+		int extra = Mathf.FloorToInt(mult) - 1;
+		float frac = mult - Mathf.Floor(mult);
+		if (frac > 0.0001f) {
+			try {
+				var rng = CL_GameManager.GetSeededRandom(owner.transform);
+				if (rng.NextF() < frac) extra++;
+			} catch {
+				// leave the deterministic part only
+			}
+		}
+		return Mathf.Max(0, extra);
+	}
+
+	public static bool IsEnemyPrefab(GameObject? prefab) {
+		if (prefab == null) return false;
+		if (prefab.GetComponentInChildren<Item_Object>(true) != null) return false;
+		return prefab.GetComponentInChildren<AIGameEntity>(true) != null;
+	}
+
+	public static bool IsEnemyTable(SpawnTable? table) {
+		if (table == null) return false;
+		if (_enemyTables.TryGetValue(table, out bool v)) return v;
+		v = table.spawnList != null && table.spawnList.Any(a => a?.prefabs != null && a.prefabs.Any(IsEnemyPrefab));
+		_enemyTables[table] = v;
+		return v;
+	}
+
+	public static bool IsEnemyId(string? id) {
+		return !string.IsNullOrEmpty(id) && id!.StartsWith("Denizen_", StringComparison.Ordinal);
+	}
+
+	/// <summary>A spawn-chance wrapper that toggles a placed enemy rather than loot or a handhold.</summary>
+	public static bool IsEnemyToggle(GameObject go) {
+		if (go.GetComponentInChildren<AIGameEntity>(true) == null) return false;
+		if (go.GetComponentInChildren<Item_Object>(true) != null) return false;
+		if (go.GetComponentInChildren<M_Level>(true) != null) return false;
+		foreach (var c in go.GetComponentsInChildren<UT_SpawnChance>(true))
+			if (c.gameObject != go) return false;
+		return true;
 	}
 
 	public static bool IsLootTable(SpawnTable? table) {
@@ -404,6 +468,55 @@ public class SeedSplit : Singleton<SeedSplit>, ISyncModule {
 	}
 
 	#endregion
+
+	#region[Vending break sync]
+
+	public const byte KIND_VENDOR_BREAK = 15;
+
+	private static readonly AccessTools.FieldRef<ENV_VendingMachine, bool> VendorDead =
+		AccessTools.FieldRefAccess<ENV_VendingMachine, bool>("dead");
+
+	private static readonly System.Reflection.MethodInfo VendorUpdateButtons =
+		AccessTools.Method(typeof(ENV_VendingMachine), "UpdateButtons");
+
+	/// <summary>Stable machine identity: the save id, or the scene path for vendors that have none.</summary>
+	internal static string VendorKey(ENV_VendingMachine machine) {
+		if (!string.IsNullOrEmpty(machine.vendorId)) return machine.vendorId;
+		return MPUtil.BuildFullPath(machine.transform);
+	}
+
+	/// <summary>Remote break: render the machine broken without free buys; the breaker's loot arrives as dropped items.</summary>
+	public static void HandleVendorPacket(DataReader reader) {
+		try {
+			string key = reader.GetString();
+			if (string.IsNullOrEmpty(key) || !CL_GameManager.IsInGame()) return;
+			// scene instances only: a prefab asset would match by id but not render the break
+			foreach (var machine in UnityEngine.Object.FindObjectsOfType<ENV_VendingMachine>()) {
+				if (machine == null || VendorKey(machine) != key) continue;
+				MarkBroken(machine);
+				return;
+			}
+		} catch (Exception ex) {
+			MPMain.LogError($"[SeedSplit] vendor break: {ex}");
+		}
+	}
+
+	private static void MarkBroken(ENV_VendingMachine machine) {
+		if (VendorDead(machine)) return;
+		VendorDead(machine) = true;
+		var materials = machine.meshRenderer.materials;
+		materials[machine.destroyedMaterialIndex] = machine.destroyedMaterial;
+		machine.meshRenderer.SetMaterials(materials.ToList());
+		try {
+			machine.onDestroy?.Invoke();
+			machine.GetComponent<UT_AudioClipHandler>()?.PlaySound("vending:destroy");
+		} catch (Exception ex) {
+			MPMain.LogError($"[SeedSplit] vendor onDestroy: {ex}");
+		}
+		VendorUpdateButtons.Invoke(machine, null);
+	}
+
+	#endregion
 }
 
 #region[Patches]
@@ -464,12 +577,50 @@ public static class Patch_SeedSplit_SpawnChance {
 	}
 }
 
+// Enemy scaling: a chance wrapper that activates a placed enemy adds extra copies.
+[HarmonyPatch(typeof(UT_SpawnChance), nameof(UT_SpawnChance.Check))]
+public static class Patch_SeedSplit_EnemyChance {
+	private static void Postfix(UT_SpawnChance __instance) {
+		try {
+			if (!SeedSplit.Active || !CL_GameManager.IsInGame()) return;
+			var go = __instance.gameObject;
+			if (!go.activeSelf || !SeedSplit.IsEnemyToggle(go)) return;
+			int extra = SeedSplit.ExtraEnemyCount(__instance);
+			for (int i = 1; i <= extra; i++) {
+				var copy = Object.Instantiate(go,
+					go.transform.position + SeedSplit.CopyOffset(i, 2f),
+					go.transform.rotation, go.transform.parent);
+				copy.name = go.name;
+				foreach (var sc in copy.GetComponentsInChildren<UT_SpawnChance>(true))
+					Object.DestroyImmediate(sc);
+			}
+		} catch (Exception ex) {
+			MPMain.LogError($"[SeedSplit] enemy chance: {ex}");
+		}
+	}
+}
+
 // Summed loot: spawn-by-id items and crates. One roll per client seed, spawned synchronously and spread apart.
+// Enemies (Denizen_* ids) are scaled instead.
 [HarmonyPatch(typeof(UT_SpawnEntityByID), nameof(UT_SpawnEntityByID.Spawn))]
 public static class Patch_SeedSplit_SpawnEntityByID {
+	private static readonly AccessTools.FieldRef<UT_SpawnEntityByID, PcgRandom> RngRef =
+		AccessTools.FieldRefAccess<UT_SpawnEntityByID, PcgRandom>("rng");
+
 	private static bool Prefix(UT_SpawnEntityByID __instance) {
 		try {
-			if (!SeedSplit.Active || !SeedSplit.IsLootId(__instance.idToSpawn)) return true;
+			if (!SeedSplit.Active) return true;
+			if (SeedSplit.IsEnemyId(__instance.idToSpawn)) {
+				int extra = SeedSplit.ExtraEnemyCount(__instance);
+				if (extra <= 0) return true;
+				var rng = RngRef(__instance);
+				bool ok = __instance.spawnSettings.RandomCheck(ref rng);
+				RngRef(__instance) = rng;
+				if (!ok) return false;
+				for (int i = 0; i <= extra; i++) SpawnNow(__instance, i);
+				return false;
+			}
+			if (!SeedSplit.IsLootId(__instance.idToSpawn)) return true;
 			var rolls = SeedSplit.Instance.Rolls(__instance);
 			int copy = 0;
 			for (int i = 0; i < rolls.Length; i++) {
@@ -485,7 +636,7 @@ public static class Patch_SeedSplit_SpawnEntityByID {
 		}
 	}
 
-	private static GameObject? SpawnNow(UT_SpawnEntityByID s, int copy) {
+	internal static GameObject? SpawnNow(UT_SpawnEntityByID s, int copy) {
 		GameObject asset = CL_AssetManager.GetAssetGameObject(s.idToSpawn, s.customDatabase);
 		if (asset == null) return null;
 		Transform parent = s.customParent != null ? s.customParent : s.transform;
@@ -512,7 +663,20 @@ public static class Patch_SeedSplit_SPTSpawner {
 	private static bool Prefix(UT_SPT_Spawner __instance, string spawnID) {
 		if (_inner) return true;
 		try {
-			if (!SeedSplit.Active || !SeedSplit.IsLootTable(__instance.spawnTable)) return true;
+			if (!SeedSplit.Active) return true;
+			if (SeedSplit.IsEnemyTable(__instance.spawnTable)) {
+				int extra = SeedSplit.ExtraEnemyCount(__instance);
+				if (extra <= 0) return true;
+				_inner = true;
+				try {
+					__instance.Spawn(spawnID);
+					for (int i = 0; i < extra; i++) __instance.Spawn(spawnID);
+				} finally {
+					_inner = false;
+				}
+				return false;
+			}
+			if (!SeedSplit.IsLootTable(__instance.spawnTable)) return true;
 			var rolls = SeedSplit.Instance.Rolls(__instance);
 			if (__instance.spawnLocation == null) __instance.spawnLocation = __instance.transform;
 			var loc = __instance.spawnLocation;
@@ -557,10 +721,27 @@ public static class Patch_SeedSplit_TriggerSpawner {
 		s.spawnTable != null ? SeedSplit.IsLootTable(s.spawnTable)
 		: s.spawnObjects != null && s.spawnObjects.Count > 0 && s.spawnObjects.All(SeedSplit.IsLootPrefab);
 
+	private static bool IsEnemy(UT_TriggerSpawner s) =>
+		s.spawnTable != null ? SeedSplit.IsEnemyTable(s.spawnTable)
+		: s.spawnObjects != null && s.spawnObjects.Count > 0 && s.spawnObjects.All(SeedSplit.IsEnemyPrefab);
+
 	private static bool Prefix(UT_TriggerSpawner __instance) {
 		if (_inner) return true;
 		try {
-			if (!SeedSplit.Active || !IsLoot(__instance)) return true;
+			if (!SeedSplit.Active) return true;
+			if (IsEnemy(__instance)) {
+				int extra = SeedSplit.ExtraEnemyCount(__instance);
+				if (extra <= 0) return true;
+				_inner = true;
+				try {
+					__instance.Spawn();
+					for (int i = 0; i < extra; i++) __instance.Spawn();
+				} finally {
+					_inner = false;
+				}
+				return false;
+			}
+			if (!IsLoot(__instance)) return true;
 			var rolls = SeedSplit.Instance.Rolls(__instance);
 			_inner = true;
 			try {
@@ -579,6 +760,84 @@ public static class Patch_SeedSplit_TriggerSpawner {
 		} catch (Exception ex) {
 			MPMain.LogError($"[SeedSplit] TriggerSpawner: {ex}");
 			return true;
+		}
+	}
+}
+
+// Enemy scaling: spawners that instantiate an enemy object run their original Spawn extra times.
+[HarmonyPatch(typeof(UT_SpawnEntity), nameof(UT_SpawnEntity.Spawn))]
+public static class Patch_SeedSplit_SpawnEntity {
+	[ThreadStatic] private static bool _inner;
+
+	private static bool Prefix(UT_SpawnEntity __instance) {
+		if (_inner) return true;
+		try {
+			if (!SeedSplit.Active || !CL_GameManager.IsInGame()) return true;
+			bool enemy = SeedSplit.IsEnemyPrefab(__instance.spawnObject)
+				|| (__instance.randomizeObjects != null
+					&& __instance.randomizeObjects.Any(SeedSplit.IsEnemyPrefab));
+			if (!enemy) return true;
+			int extra = SeedSplit.ExtraEnemyCount(__instance);
+			if (extra <= 0) return true;
+			_inner = true;
+			try {
+				__instance.Spawn();
+				for (int i = 0; i < extra; i++) __instance.Spawn();
+			} finally {
+				_inner = false;
+			}
+			return false;
+		} catch (Exception ex) {
+			_inner = false;
+			MPMain.LogError($"[SeedSplit] SpawnEntity: {ex}");
+			return true;
+		}
+	}
+}
+
+[HarmonyPatch(typeof(UT_RadiusSpawner), nameof(UT_RadiusSpawner.Spawn))]
+public static class Patch_SeedSplit_RadiusSpawner {
+	[ThreadStatic] private static bool _inner;
+
+	private static bool IsEnemy(UT_RadiusSpawner s) =>
+		s.spawnTable != null ? SeedSplit.IsEnemyTable(s.spawnTable)
+		: s.spawnObjects != null && s.spawnObjects.Count > 0 && s.spawnObjects.All(SeedSplit.IsEnemyPrefab);
+
+	private static bool Prefix(UT_RadiusSpawner __instance) {
+		if (_inner) return true;
+		try {
+			if (!SeedSplit.Active || !CL_GameManager.IsInGame() || !IsEnemy(__instance)) return true;
+			int extra = SeedSplit.ExtraEnemyCount(__instance);
+			if (extra <= 0) return true;
+			_inner = true;
+			try {
+				__instance.Spawn();
+				for (int i = 0; i < extra; i++) __instance.Spawn();
+			} finally {
+				_inner = false;
+			}
+			return false;
+		} catch (Exception ex) {
+			_inner = false;
+			MPMain.LogError($"[SeedSplit] RadiusSpawner: {ex}");
+			return true;
+		}
+	}
+}
+
+// Vending: a machine broken by one player breaks for everyone. The breaker's own free buys are
+// broadcast as dropped items, so the loot comes from the breaker's assortment.
+[HarmonyPatch(typeof(ENV_VendingMachine), nameof(ENV_VendingMachine.Kill))]
+public static class Patch_SeedSplit_VendorKill {
+	private static void Prefix(ENV_VendingMachine __instance) {
+		try {
+			if (!SeedSplit.Active) return;
+			var writer = GetWriter(MPSteamworks.UserSteamId, MPProtocol.BroadcastId, PacketType.WorldStateSync);
+			writer.Put(SeedSplit.KIND_VENDOR_BREAK);
+			writer.Put(SeedSplit.VendorKey(__instance));
+			MPSteamworks.Instance.Broadcast(writer, SendType.Reliable);
+		} catch (Exception ex) {
+			MPMain.LogError($"[SeedSplit] VendorKill: {ex}");
 		}
 	}
 }

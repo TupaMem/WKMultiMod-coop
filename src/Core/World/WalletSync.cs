@@ -55,6 +55,14 @@ public class WalletSync : Singleton<WalletSync>, ISyncModule {
 	private WalletSync() {
 		EventBusNet.OnLobbyMemberJoined += _ => SendUpgradesSafe();
 		EventBusNet.OnPlayerConnected += _ => SendUpgradesSafe();
+		EventBusNet.OnLobbyHostChanged += (_, isHost) => {
+			if (!isHost) return;
+			// the upgrades stay from the old host for the rest of the run; the new host only
+			// owns the wallet now and must bank the shared remainder at the end
+			_mirrored = false;
+			_lastSent = int.MinValue;
+			SendUpgradesSafe();
+		};
 	}
 
 	#region[State]
@@ -82,6 +90,21 @@ public class WalletSync : Singleton<WalletSync>, ISyncModule {
 	public static bool Mirrored => Instance._mirrored;
 
 	public static bool HasHostSet => Instance._hasHostSet;
+
+	/// <summary>
+	/// Owned upgrades come from the published host set: clients always, and a client that became
+	/// host after a migration (its own save was never the source of the run upgrades).
+	/// </summary>
+	public static bool UseHostUpgradeSet {
+		get {
+			try {
+				return MPCore.IsInLobby && CL_GameManager.gMan != null && !Unlimited
+					&& Instance._hasHostSet && !CL_GameManager.IsIronKnuckle();
+			} catch {
+				return false;
+			}
+		}
+	}
 
 	public static bool HostOwns(string facilityID, string upgradeID) {
 		try {
@@ -202,6 +225,8 @@ public class WalletSync : Singleton<WalletSync>, ISyncModule {
 		try {
 			if (!MPCore.CanSync || !MPSteamworks.IsHost) return;
 			if (string.IsNullOrEmpty(facilityID) || string.IsNullOrEmpty(upgradeID)) return;
+			// a migrated host answers its own IsOwned from _hostUpgrades, so keep the set current
+			AddHostUpgrade(facilityID, upgradeID);
 			var writer = GetWriter(MPSteamworks.UserSteamId, MPProtocol.BroadcastId, PacketType.WorldStateSync);
 			writer.Put(KIND_UPGRADE);
 			writer.Put(facilityID);
@@ -234,7 +259,8 @@ public class WalletSync : Singleton<WalletSync>, ISyncModule {
 	private void SendUpgrades() {
 		try {
 			if (!MPCore.CanSync || !MPSteamworks.IsHost) return;
-			var pairs = OwnedUpgrades();
+			// after host migration the published set belongs to the old host and must not be replaced
+			var pairs = _hasHostSet ? HostPairs() : OwnedUpgrades();
 			var writer = GetWriter(MPSteamworks.UserSteamId, MPProtocol.BroadcastId, PacketType.WorldStateSync);
 			writer.Put(KIND_UPGRADES);
 			writer.Put((ushort)Math.Min(pairs.Count, ushort.MaxValue));
@@ -248,6 +274,14 @@ public class WalletSync : Singleton<WalletSync>, ISyncModule {
 		} catch (Exception ex) {
 			MPMain.LogError($"[WalletSync] send upgrades: {ex}");
 		}
+	}
+
+	private List<(string facilityID, string upgradeID)> HostPairs() {
+		var pairs = new List<(string, string)>();
+		foreach (var kv in _hostUpgrades) {
+			foreach (var upgradeID in kv.Value) pairs.Add((kv.Key, upgradeID));
+		}
+		return pairs;
 	}
 
 	private static List<(string facilityID, string upgradeID)> OwnedUpgrades() {
@@ -334,8 +368,7 @@ public static class Patch_WalletSync_BankRun {
 public static class Patch_WalletSync_IsOwned {
 	private static bool Prefix(FacilityUpgrade __instance, string facilityID, ref bool __result) {
 		try {
-			if (!WalletSync.ActiveClient || !WalletSync.HasHostSet) return true;
-			if (CL_GameManager.IsIronKnuckle()) return true;
+			if (!WalletSync.UseHostUpgradeSet) return true;
 			__result = WalletSync.HostOwns(facilityID, __instance.id);
 			return false;
 		} catch (Exception ex) {
@@ -391,7 +424,7 @@ public static class Patch_WalletSync_CardLock {
 
 	private static void Postfix(App_Facility_Card __instance) {
 		try {
-			if (!WalletSync.ActiveClient) return;
+			if (!WalletSync.UseHostUpgradeSet) return;
 			var upgrade = CardUpgrade(__instance);
 			var facility = CardFacility(__instance);
 			if (upgrade != null && facility != null && __instance.purchasedObject != null) {
@@ -407,7 +440,7 @@ public static class Patch_WalletSync_CardLock {
 public static class Patch_WalletSync_StartTier {
 	private static bool Prefix(StatManager.SaveData.Facility __instance, string upgradeId, ref bool __result) {
 		try {
-			if (!WalletSync.ActiveClient || !WalletSync.HasHostSet) return true;
+			if (!WalletSync.UseHostUpgradeSet) return true;
 			if (upgradeId == null || !upgradeId.StartsWith("UPG_Global_StartingRoaches_", StringComparison.Ordinal)) return true;
 			__result = WalletSync.HostOwns(__instance.id, upgradeId);
 			return false;

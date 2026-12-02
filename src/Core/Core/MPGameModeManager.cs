@@ -24,6 +24,7 @@ public class MPGameModeManager {
 		public List<string> activeSettings; // 包含铁人, 困难等设置的名称列表
 		public bool needBindSync;           // 是否需要同步绑定数据(如果饰品名称不唯一或包含绑定数据则需要同步绑定数据)
 		public int? seed;
+		public int players;                 // players at run start; enemy scaling stays fixed for the run
 
 		public void Serialize(DataWriter writer) {
 			writer.Put(gamemodeName);
@@ -32,6 +33,7 @@ public class MPGameModeManager {
 			writer.Put(activeSettings);
 			writer.Put(needBindSync);
 			writer.Put(seed);
+			writer.Put(players);
 		}
 
 		public void Deserialize(DataReader reader) {
@@ -41,6 +43,7 @@ public class MPGameModeManager {
 			this.activeSettings = reader.GetStringList();
 			this.needBindSync = reader.GetBool();
 			this.seed = reader.GetNullableInt();
+			this.players = reader.GetInt();
 		}
 	}
 
@@ -85,7 +88,8 @@ public class MPGameModeManager {
 			activeTrinkets = StatManager.saveData.GetGameMode(CL_GameManager.GetGamemodeName()).activeTrinkets,
 			activeSettings = StatManager.saveData.GetGameMode(CL_GameManager.GetBaseGamemode().gamemodeName).activeSettings,
 			needBindSync = MPConfig.BindSync,
-			seed = WorldLoader.instance != null ? WorldLoader.instance.seed : (int?)null
+			seed = WorldLoader.instance != null ? WorldLoader.instance.seed : (int?)null,
+			players = MPSteamworks.Instance != null ? Math.Max(1, MPSteamworks.Instance.MemberIDs.Count) : 1
 		};
 		return CurrentData;
 	}
@@ -98,7 +102,7 @@ public class MPGameModeManager {
 	/// <summary>
 	/// 通过GameModeData加载游戏模式, 包括游戏模式, 难度和种子
 	/// </summary>
-	public static void LoadGameMode(GameModeData data) {
+	public static void LoadGameMode(GameModeData data, bool resetEpochs = true) {
 		// 字典内没有数据时重初始化字典
 		if (gamemodeDict.Count == 0) Initialize();
 		// 保存当前数据
@@ -122,7 +126,7 @@ public class MPGameModeManager {
 		if (data.seed is int value) 
 			WorldLoader.SetPresetSeed(value.ToString());
 		// 新一局: 主机重置客户端种子纪元 (所有当前成员从第一关开始生效)
-		if (data.seed is int runSeed && MPSteamworks.IsHost)
+		if (resetEpochs && data.seed is int runSeed && MPSteamworks.IsHost)
 			WKMPMod.World.SeedSplit.Instance.HostResetForRun(runSeed);
 		// 设置为已经初始化地图
 		MPCore.SetStatus(MPStatus.INIT_MASK, MPStatus.Initialized);

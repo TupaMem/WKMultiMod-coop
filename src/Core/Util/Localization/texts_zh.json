@@ -561,6 +561,8 @@
     "Ready": "准备",
     "CancelReady": "取消准备",
     "Waiting": "等待玩家",
+    "JoinRun": "加入游戏",
+    "RunNotReady": "游戏数据尚未就绪。",
     "MaxPlayers": "最大玩家数: {0}",
     "ManageBody": "玩家: {0}\n移交房主或踢出该玩家?",
     "ManageActions": "{0}\n选择操作",

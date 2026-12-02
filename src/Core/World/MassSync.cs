@@ -210,10 +210,30 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 
 	private MassSync() {
 		EventBusNet.OnLobbyEntered += _ => PublishFlag();
+		EventBusNet.OnLobbyHostChanged += OnLobbyHostChanged;
 	}
 
 	private static void PublishFlag() {
 		if (MPSteamworks.IsHost) MPSteamworks.Instance.SetLobbyData(LOBBY_FLAG, "1");
+	}
+
+	/// <summary>After host migration the new host owns (or delegates) the shared mass.</summary>
+	private void OnLobbyHostChanged(Friend oldHost, bool isHost) {
+		if (!isHost) return;
+		try {
+			if (LocalOwnership || PhantomOwnership || InChamber) {
+				IDType next = PickDelegate();
+				if (next != 0) AssignOwner(next);
+				else {
+					_ownerId = MPSteamworks.UserSteamId;
+					_seq = 0;
+				}
+			} else {
+				AssignOwner(MPSteamworks.UserSteamId);
+			}
+		} catch (Exception ex) {
+			MPMain.LogError($"[MassSync] host migration: {ex}");
+		}
 	}
 
 	#endregion
@@ -342,6 +362,15 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 	public void HandlePacket(IDType senderId, DataReader reader) {
 		try {
 			byte kind = reader.GetByte();
+			// GhostSync and SeedSplit use kinds above the wallet range
+			if (kind == GhostSync.KIND_LATE_JOIN) {
+				GhostSync.Instance.HandlePacket(senderId, kind, reader);
+				return;
+			}
+			if (kind == SeedSplit.KIND_VENDOR_BREAK) {
+				SeedSplit.HandleVendorPacket(reader);
+				return;
+			}
 			if (kind >= WalletSync.KIND_DELTA) {
 				WalletSync.Instance.HandlePacket(senderId, kind, reader);
 				return;

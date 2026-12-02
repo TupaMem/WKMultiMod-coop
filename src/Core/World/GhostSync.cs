@@ -39,6 +39,7 @@ public class GhostSync : Singleton<GhostSync>, ISyncModule {
 	public const byte KIND_STATE = 7;      // host -> everyone: ushort deaths, byte flags, byte count, ids
 	public const byte KIND_REVIVE_REQ = 8; // client -> host: ulong target, bool hasPos, pos, float yaw
 	public const byte KIND_REVIVE = 9;     // host -> everyone: ulong target, ulong requester, int price, bool hasPos, pos, yaw
+	public const byte KIND_LATE_JOIN = 14; // joining client -> host: this player enters the running scene as a ghost
 
 	private const byte FLAG_ALL_DEAD = 1 << 0;
 
@@ -57,6 +58,8 @@ public class GhostSync : Singleton<GhostSync>, ISyncModule {
 	// death snapshot for the local ghost revive
 	private ENT_Player.SaveData? _localSave;
 	private bool _localGhost;
+	// host: members waiting in the late-join lobby; not living, not revivable, so they don't block all-dead
+	private readonly HashSet<IDType> _lateJoiners = new();
 	private bool _localGhostSeparate;
 
 	private IDType _pendingTarget;
@@ -68,6 +71,30 @@ public class GhostSync : Singleton<GhostSync>, ISyncModule {
 	/// <summary>World position to revive at while the requester is inside a rest chamber.</summary>
 	internal static Vector3? ChamberExitPosition;
 	internal static float ChamberExitYaw;
+
+	/// <summary>The local client chose JOIN RUN in the late-join lobby and must become a ghost on spawn.</summary>
+	public static bool PendingLateJoin { get; set; }
+
+	/// <summary>The local client became host while waiting in the late-join lobby: it is not living either.</summary>
+	public static void MarkLocalLateJoinHost() {
+		try {
+			if (!MPSteamworks.IsHost || !MPCore.IsInLobby) return;
+			Instance._lateJoiners.Add(MPSteamworks.UserSteamId);
+			Instance.RecomputeAllDead();
+		} catch (Exception ex) {
+			MPMain.LogError($"[GhostSync] late join host: {ex}");
+		}
+	}
+
+	/// <summary>The local client is waiting in the late-join lobby: not living, so it must not block the all-dead end.</summary>
+	public static void NotifyLateJoinLobby() {
+		try {
+			if (MPSteamworks.IsHost || !MPCore.IsInLobby) return;
+			SendLateJoin(0);
+		} catch (Exception ex) {
+			MPMain.LogError($"[GhostSync] late join lobby: {ex}");
+		}
+	}
 
 	#endregion
 
@@ -161,10 +188,12 @@ public class GhostSync : Singleton<GhostSync>, ISyncModule {
 
 	private GhostSync() {
 		EventBusNet.OnPlayerDisconnected += OnPlayerDisconnected;
+		EventBusNet.OnLobbyHostChanged += OnLobbyHostChanged;
 	}
 
 	public void SyncUpdate(float deltaTime) {
 		if (!MPCore.CanSync) return;
+		if (PendingLateJoin) UpdateLateJoin();
 		if (_pendingTarget != 0 && Time.unscaledTime - _pendingTime > REQUEST_TIMEOUT) {
 			_pendingTarget = 0;
 			MPCore.SystemMessage("Revive request timed out.", UIDisplayType.TipHeader, 4f);
@@ -175,7 +204,12 @@ public class GhostSync : Singleton<GhostSync>, ISyncModule {
 		}
 	}
 
-	public void OnResetMap() => ResetRun();
+	public void OnResetMap() {
+		ResetRun();
+		// loading the main menu abandons a late join that never reached the run
+		if (UnityEngine.SceneManagement.SceneManager.GetActiveScene().name == "Main-Menu")
+			PendingLateJoin = false;
+	}
 
 	public void OnLeave() => ResetRun();
 
@@ -183,6 +217,7 @@ public class GhostSync : Singleton<GhostSync>, ISyncModule {
 
 	private void ResetRun() {
 		_ghosts.Clear();
+		_lateJoiners.Clear();
 		_teamDeaths = 0;
 		_allDead = false;
 		_dirty = false;
@@ -196,15 +231,98 @@ public class GhostSync : Singleton<GhostSync>, ISyncModule {
 		ReviveUI.Refresh();
 	}
 
+	private void OnLobbyHostChanged(Friend oldHost, bool isHost) {
+		try {
+			if (!isHost) return;
+			// the old host is gone; take over the ghost set and republish it
+			_ghosts.Remove(oldHost.Id);
+			RecomputeAllDead();
+			_dirty = true;
+			ReviveUI.Refresh();
+			MPMain.LogInfo("[GhostSync] took over the ghost set after host migration");
+		} catch (Exception ex) {
+			MPMain.LogError($"[GhostSync] host changed: {ex}");
+		}
+	}
+
 	private void OnPlayerDisconnected(SteamId steamId) {
 		try {
 			if (!MPSteamworks.IsHost) return;
 			_ghosts.Remove(steamId.Value);
+			_lateJoiners.Remove(steamId.Value);
 			RecomputeAllDead();
 			_dirty = true;
 			ReviveUI.Refresh();
 		} catch (Exception ex) {
 			MPMain.LogError($"[GhostSync] disconnect: {ex}");
+		}
+	}
+
+	#endregion
+
+	#region[Late join]
+
+	/// <summary>
+	/// A client that joined mid-run loads the same seed and becomes a ghost instead of a living player.
+	/// The host adds it to the ghost set without counting a team death.
+	/// </summary>
+	private void UpdateLateJoin() {
+		if (!MPCore.CanSync || CL_GameManager.gMan == null) return;
+		var local = ENT_Player.GetPlayer();
+		if (local == null) return;
+		if (CL_GameManager.runHasEnded) {
+			PendingLateJoin = false;
+			return;
+		}
+		if (_localGhost || local.IsDead()) {
+			PendingLateJoin = false;
+			return;
+		}
+		if (CL_GameManager.gMan.IsReviving()) return;
+
+		PendingLateJoin = false;
+		_localGhost = true;
+		_localGhostSeparate = MassSync.LocalOwnership;
+		// the fresh spawn is the late joiner's "death snapshot": revive restores the starting kit and a hammer
+		CaptureLocalSave(local);
+
+		if (MPSteamworks.IsHost) {
+			// promoted to host while still in the late-join lobby: register locally, nobody to tell
+			_lateJoiners.Remove(MPSteamworks.UserSteamId);
+			_ghosts.Add(MPSteamworks.UserSteamId);
+			RecomputeAllDead();
+			_dirty = true;
+		} else {
+			SendLateJoin(1);
+		}
+		try {
+			local.Kill("", null);
+		} catch (Exception ex) {
+			MPMain.LogError($"[GhostSync] late join kill: {ex}");
+		}
+		GhostCamera.Begin(local);
+		try {
+			MPCore.SystemMessage("You joined the run as a ghost. Wait for a living player to revive you at a rest-room machine.",
+				UIDisplayType.TipHeader, 6f);
+		} catch (Exception ex) {
+			MPMain.LogError($"[GhostSync] late join message: {ex}");
+		}
+		ReviveUI.Refresh();
+		MPMain.LogInfo("[GhostSync] late join: local player is a ghost");
+	}
+
+	private static void SendLateJoin(byte stage) {
+		try {
+			// during host migration HostSteamId still points at the old owner, so address the lobby owner
+			ulong host = 0;
+			try { host = MPSteamworks.Instance._currentLobby.Owner.Id.Value; } catch { }
+			if (host == 0) host = MPSteamworks.Instance.HostSteamId;
+			var writer = GetWriter(MPSteamworks.UserSteamId, host, PacketType.WorldStateSync);
+			writer.Put(KIND_LATE_JOIN);
+			writer.Put(stage);
+			MPSteamworks.Instance.SendToHost(writer, SendType.Reliable);
+		} catch (Exception ex) {
+			MPMain.LogError($"[GhostSync] late join packet: {ex}");
 		}
 	}
 
@@ -344,6 +462,27 @@ public class GhostSync : Singleton<GhostSync>, ISyncModule {
 
 	public void HandlePacket(IDType senderId, byte kind, DataReader reader) {
 		try {
+			if (kind == KIND_LATE_JOIN) {
+				if (!MPSteamworks.IsHost || senderId == MPSteamworks.UserSteamId) return;
+				if (!MPSteamworks.Instance.MemberIDs.Contains(senderId)) return;
+				if (CL_GameManager.gMan == null || CL_GameManager.runHasEnded) return;
+				byte stage = reader.GetByte();
+				if (stage == 0) {
+					// waiting in the lobby for trinkets: not living, otherwise all-dead never fires
+					if (!_lateJoiners.Add(senderId)) return;
+					RecomputeAllDead();
+					MPMain.LogInfo($"[GhostSync] late joiner waiting in lobby {senderId}");
+					return;
+				}
+				_lateJoiners.Remove(senderId);
+				if (!_ghosts.Add(senderId)) return;
+				RecomputeAllDead();
+				_dirty = true;
+				ReviveUI.Refresh();
+				MPMain.LogInfo($"[GhostSync] late join ghost {senderId}");
+				return;
+			}
+
 			if (kind == KIND_DEATH) {
 				if (!MPSteamworks.IsHost || senderId == MPSteamworks.UserSteamId) return;
 				if (!MPSteamworks.Instance.MemberIDs.Contains(senderId)) return;
@@ -473,7 +612,7 @@ public class GhostSync : Singleton<GhostSync>, ISyncModule {
 			if (members != null && members.Count > 0) {
 				all = true;
 				foreach (var id in members) {
-					if (!_ghosts.Contains(id)) { all = false; break; }
+					if (!_ghosts.Contains(id) && !_lateJoiners.Contains(id)) { all = false; break; }
 				}
 			}
 		} catch (Exception ex) {
