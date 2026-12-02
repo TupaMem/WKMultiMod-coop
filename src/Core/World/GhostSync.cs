@@ -433,8 +433,10 @@ public class GhostSync : Singleton<GhostSync>, ISyncModule {
 		if (_ghosts.Contains(requester)) return; // the dead cannot revive
 
 		int price = Price;
+		if (CL_GameManager.GetRoaches() < price) return;
 		_ghosts.Remove(target);
 		RecomputeAllDead();
+		if (price > 0) CL_GameManager.AddRoaches(-price);
 
 		var writer = GetWriter(MPSteamworks.UserSteamId, MPProtocol.BroadcastId, PacketType.WorldStateSync);
 		writer.Put(KIND_REVIVE);
@@ -457,7 +459,6 @@ public class GhostSync : Singleton<GhostSync>, ISyncModule {
 		bool wasGhost = _ghosts.Remove(target);
 		if (target == MPSteamworks.UserSteamId) LocalRevive(pos, yaw, hasPos);
 		if (requester == MPSteamworks.UserSteamId) {
-			if (price > 0) CL_GameManager.AddRoaches(-price);
 			MPCore.SystemMessage($"Revived {NameOf(target)} for {price} roaches.",
 				UIDisplayType.TipHeader, 5f);
 		}

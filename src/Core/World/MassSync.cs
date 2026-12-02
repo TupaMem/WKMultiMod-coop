@@ -342,6 +342,10 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 	public void HandlePacket(IDType senderId, DataReader reader) {
 		try {
 			byte kind = reader.GetByte();
+			if (kind >= WalletSync.KIND_DELTA) {
+				WalletSync.Instance.HandlePacket(senderId, kind, reader);
+				return;
+			}
 			if (kind >= GhostSync.KIND_DEATH) {
 				GhostSync.Instance.HandlePacket(senderId, kind, reader);
 				return;
