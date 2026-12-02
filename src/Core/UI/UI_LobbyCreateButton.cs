@@ -110,12 +110,17 @@ public class UI_LobbyCreateButton : MonoBehaviour {
 		//MPCore.SetStatus(MPStatus.INIT_MASK, MPStatus.Initialized);
 		// 关闭Loading弹窗
 		EventBusGame.NotifyHideLoading();
-		// 加载游戏模式
+		// 恢复同一标签页内按钮点击(大厅里还要用 PLAY / BACK)
+		button?.interactable = true;
+		foreach (var btn in otherButtons) {
+			btn.interactable = true;
+		}
+		// 打开预运行大厅, 不立刻加载场景
 		if (gamemodePanel == null) {
 			MPMain.LogError(Localization.GetLog("UI_LobbyCreateButton.GameModeDetailPanelNull"));
 			return;
 		}
-		gamemodePanel.LoadGamemode();
+		LobbySync.Instance.HostOpenLobby(gamemodePanel);
 	}
 	#endregion
 }

@@ -272,6 +272,8 @@ public class UI_LobbyJoinButton : MonoBehaviour, IPointerEnterHandler, IPointerE
 		MPCore.SetStatus(MPStatus.LOBBY_MASK, MPStatus.InLobby);
 		// 关闭Loading弹窗
 		EventBusGame.NotifyHideLoading();
+		// 打开主机所在的预运行大厅
+		LobbySync.Instance.ClientEnterLobby();
 	}
 
 	#endregion

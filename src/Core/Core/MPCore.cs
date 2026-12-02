@@ -361,11 +361,13 @@ public class MPCore : MonoSingleton<MPCore> {
 					// 以后会在这里广播模式数据,用于房主切换游戏模式
 					SetStatus(MPStatus.INIT_MASK, MPStatus.Initialized);
 				}
+				LocalPlayer.Instance.ShouldSendData = MPSteamworks.Instance.HasConnections;
 				break;
 			}
 			case "Playground": {
 				// 游乐场场景不需要重载地图,但需要初始化玩家模型ID
 				SetStatus(MPStatus.INIT_MASK, MPStatus.Initialized);
+				LocalPlayer.Instance.ShouldSendData = MPSteamworks.Instance.HasConnections;
 				ChangeRPFactoryId();
 				if (MPSteamworks.IsHost) {
 					// 设置当前游戏模式数据
@@ -377,7 +379,12 @@ public class MPCore : MonoSingleton<MPCore> {
 				break;
 			}
 			case "Main-Menu":
-				ResetStateVariables();
+				if (LobbySync.ReturningToLobby && IsInLobby) {
+					// keep the Steam lobby and return to its pre-run screen
+					SoftResetForLobby();
+				} else {
+					ResetStateVariables();
+				}
 				break;
 
 			default:
@@ -389,6 +396,17 @@ public class MPCore : MonoSingleton<MPCore> {
 	#endregion
 
 	#region[状态设置]
+
+	/// <summary>
+	/// Reset the run state but keep the Steam lobby, used when the score screen returns to the lobby.
+	/// </summary>
+	private void SoftResetForLobby() {
+		LocalPlayer.Instance.ShouldSendData = false;
+		SetStatus(MPStatus.INIT_MASK, MPStatus.NotInitialized);
+		ClearCurrentData();
+		_RPManager?.ResetAll();
+		_WorldSyncManager?.LeaveAll();
+	}
 
 	/// <summary>
 	/// 退出联机模式时重置设置
@@ -1758,7 +1776,8 @@ public class MPCore : MonoSingleton<MPCore> {
 
 		// 启动协程发送请求初始化数据
 		if (IsInLobby && !IsInitialized && !MPSteamworks.IsHost) {
-			StartCoroutine(InitGamemodeRoutine());
+			if (LobbySync.InRunPhase) StartCoroutine(InitGamemodeRoutine());
+			else LobbySync.Instance?.ClientEnterLobby();
 		}
 
 		// 设置加入时玩家数据信息
@@ -1793,8 +1812,9 @@ public class MPCore : MonoSingleton<MPCore> {
 	/// </summary>
 	private IEnumerator InitGamemodeRoutine() {
 		if (MPSteamworks.IsHost || IsInitialized || !IsInLobby) yield break;
+		if (!LobbySync.InRunPhase) yield break;
 
-		for (int i = 0; i < 3; i++) {
+		for (int i = 0; i < 5; i++) {
 			if (!IsInLobby || IsInitialized) yield break;
 
 			string rawData = _MPSteamworks._currentLobby.GetData(MPKeys.GAMEMODE_JSON);
@@ -1817,6 +1837,12 @@ public class MPCore : MonoSingleton<MPCore> {
 			// 解析失败, 等待后重试
 			if (data == null) {
 				yield return new WaitForSeconds(1.0f);
+				continue;
+			}
+			// 大厅阶段的设置数据没有种子; 等主机发布带种子的开跑数据
+			if (data.seed == null) {
+				_MPSteamworks.RefreshLobbyData();
+				yield return new WaitForSeconds(0.5f);
 				continue;
 			}
 
@@ -1872,6 +1898,7 @@ public class MPCore : MonoSingleton<MPCore> {
 				{ MPKeys.JOIN_MESSAGE, finalJoinMsg },
 				{ MPKeys.LEAVE_MESSAGE, finalLeaveMsg },
 				{ MPKeys.TEAM, MPKeys.DEFAULT_TEAM },
+				{ MPKeys.READY, "0" },
 			});
 	}
 
@@ -1934,8 +1961,12 @@ public class MPCore : MonoSingleton<MPCore> {
 
 		if (changedData == null) return;
 
-		// 游戏模式切换
-		if (changedData.TryGetValue(MPKeys.GAMEMODE_JSON, out var gameModeValue))
+		// 游戏模式切换: 只有进入 run 阶段才加载场景, 大厅阶段仅同步设置
+		if (changedData.TryGetValue(MPKeys.GAMEMODE_JSON, out var gameModeValue)
+			&& LobbySync.InRunPhase)
+			StartCoroutine(InitGamemodeRoutine());
+		if (changedData.TryGetValue(MPKeys.LOBBY_PHASE, out var phaseValue)
+			&& phaseValue == LobbySync.PHASE_RUN && MPSteamworks.IsClient && !IsInitialized)
 			StartCoroutine(InitGamemodeRoutine());
 
 		// 处理是否允许作弊的特殊键, 直接影响游戏机制

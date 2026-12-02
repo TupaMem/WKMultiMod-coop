@@ -33,6 +33,8 @@ public static partial class MPKeys {
 	public const string ALLOW_CHEATS = "allow cheats";			// 是否允许作弊
 	public const string DAMAGE_CONFIG = "damage config";		// 伤害规则配置
 	public const string ACTIVE_TEAMS = "active teams";			// 活跃队伍列表键
+	public const string LOBBY_PHASE = "lobby phase";			// lobby / run
+	public const string KICKED = "kicked";					// host-maintained kicked SteamID list
 
 	public const string JOIN_COMMAND = "join command";			// 加入房间执行的命令
 	public const string RESTART_COMMAND = "restart command";    // 重开房间执行的命令
@@ -49,6 +51,7 @@ public static partial class MPKeys {
 	public const string DEFAULT_TEAM = "default";
 	public const string PLAYER_SCALE = "player scale";
 	public const string DEFAULT_PREFAB_ID = "default";
+	public const string READY = "ready";					// client ready flag for the current lobby
 
 	// 文件名
 	public const string TEAM_RULES_FILE = "WKMP_TeamRules.json";

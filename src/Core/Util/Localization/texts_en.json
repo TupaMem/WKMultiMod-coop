@@ -1,4 +1,4 @@
-{
+﻿{
   "0_DeathMessage": {
     "barnacle": [
       "{0} was eaten by a barnacle"
@@ -519,6 +519,21 @@
     "LobbyButtonComponentNotFound": "[MP UI] UI_LobbyButton component not found: {0}",
     "LobbyButtonInstantiateFailed": "[MP UI] Failed to instantiate lobby button: {0}",
     "LobbyButtonTemplateNull": "[MP UI] Lobby button object template is null"
+  },
+  "LobbySync": {
+    "Play": "PLAY",
+    "Ready": "READY",
+    "CancelReady": "CANCEL READY",
+    "Waiting": "WAITING FOR PLAYERS",
+    "MaxPlayers": "Max players: {0}",
+    "ManageBody": "Player: {0}\nTransfer host or kick this player?",
+    "ManageActions": "{0}\nChoose an action.",
+    "Nevermind": "Nevermind",
+    "Manage": "Manage",
+    "TransferHost": "Transfer host",
+    "Kick": "Kick",
+    "Kicked": "You were kicked from the lobby",
+    "HostChanged": "{0} is now the host"
   },
   "UI_Manager": {
     "ButtonTemplateNotFound": "[MP UI] Button template 'Cosmetics' not found",

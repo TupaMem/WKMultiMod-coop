@@ -1,4 +1,4 @@
-{
+﻿{
   "0_DeathMessage": {
     "aunt": [
       "{0} 被AUNT吃掉了"
@@ -555,6 +555,21 @@
     "LobbyButtonComponentNotFound": "[MP UI] UI_LobbyButton组件未找到: {0}",
     "LobbyButtonInstantiateFailed": "[MP UI] 大厅按钮实例化失败: {0}",
     "LobbyButtonTemplateNull": "[MP UI] 大厅按钮对象模板为空"
+  },
+  "LobbySync": {
+    "Play": "开始",
+    "Ready": "准备",
+    "CancelReady": "取消准备",
+    "Waiting": "等待玩家",
+    "MaxPlayers": "最大玩家数: {0}",
+    "ManageBody": "玩家: {0}\n移交房主或踢出该玩家?",
+    "ManageActions": "{0}\n选择操作",
+    "Nevermind": "取消",
+    "Manage": "管理",
+    "TransferHost": "移交房主",
+    "Kick": "踢出",
+    "Kicked": "你已被移出大厅",
+    "HostChanged": "{0} 现在是房主"
   },
   "UI_Manager": {
     "ButtonTemplateNotFound": "[MP UI] 按钮模板 'Cosmetics' 未找到",

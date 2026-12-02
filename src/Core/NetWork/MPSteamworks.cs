@@ -1111,6 +1111,7 @@ public class MPSteamworks : MonoSingleton<MPSteamworks>, ISocketManager {
 		dict[MPKeys.MOD_VERSION] = MPMain.PLUGIN_VERSION;
 		dict[MPKeys.OWNER_NAME] = UserSteamId.ToString();
 		dict[MPKeys.LOBBY_VISIBILITY] = "public";
+		dict[MPKeys.LOBBY_PHASE] = "lobby";
 		dict[MPKeys.ALLOW_CHEATS] = MPConfig.AllowCheats.ToString();
 		dict[MPKeys.ENEMY_SYNC] = MPConfig.EnemySync.ToString();
 		dict[WKMPMod.World.SeedSplit.LOBBY_FLAG] = "1";
