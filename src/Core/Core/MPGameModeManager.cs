@@ -1,4 +1,5 @@
-﻿using System;
+﻿using HarmonyLib;
+using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Reflection;
@@ -107,6 +108,12 @@ public class MPGameModeManager {
 		if (gamemodeDict.Count == 0) Initialize();
 		// 保存当前数据
 		CurrentData = data;
+		// Co-op: a run always starts fresh. A session save written by a ghost/revived player would otherwise put that
+		// player back where it stood (a rest room) at the next start of the run.
+		if (MPCore.IsInLobby && gamemodeDict.TryGetValue(data.gamemodeName, out var sessionMode)) {
+			try { AccessTools.Method(typeof(CL_SaveManager), "DeleteSessionSave")?.Invoke(null, new object[] { sessionMode.gamemodeName, sessionMode.IsHardMode() }); }
+			catch (Exception ex) { MPMain.LogError($"[MPGameModeManager] clear session: {ex.Message}"); }
+		}
 		// 更改游戏模式
 		if (!gamemodeDict.TryGetValue(data.gamemodeName, out var m_Gamemode)) {
 			MPMain.LogError(Localization.GetLog("MPGameModeManager.GameModeNotFound", data.gamemodeName));
