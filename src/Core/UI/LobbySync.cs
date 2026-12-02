@@ -310,10 +310,8 @@ public class LobbySync : MonoSingleton<LobbySync> {
 	}
 
 	private void LeaveLobby() {
-		UiOpen = false;
-		ActivePanel = null;
-		_panel = null;
 		ReturningToLobby = false;
+		CloseUi();
 
 		var screen = UI_GamemodeScreen.instance;
 		try {
@@ -333,7 +331,9 @@ public class LobbySync : MonoSingleton<LobbySync> {
 		ActivePanel = null;
 		_panel = null;
 		_avatars.Clear();
+		if (_avatarRoot != null) Destroy(_avatarRoot);
 		_avatarRoot = null;
+		if (_maxPlayersRow != null) Destroy(_maxPlayersRow);
 		_maxPlayersRow = null;
 		_maxPlayersSlider = null;
 	}
