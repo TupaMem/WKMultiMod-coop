@@ -109,10 +109,12 @@ public class SiloDoorSync : Singleton<SiloDoorSync>, ISyncModule {
 			}
 			if (zone.name != CLOSE_TRIGGER) {
 				// any zone whose only action closes a UT_Door: the same rule as the silo door (closes after the last living player)
-				if (!IsDoorCloseZone(zone)) return true;
+				if (!HasDoorClose(zone)) return true;
 				if (!local || player.IsDead()) return false;
 				Instance.ReportCrossing(zone);
-				return false;
+				// the zone's other actions (sounds, activators) still run here; only its door closes wait for the host
+				SuppressDoorClose = true;
+				return true;
 			}
 			// SiloDoor variants and Door_Silo_Large: a "Close Trigger" under an animated door
 			if (zone.transform.parent == null || zone.transform.parent.GetComponent<UT_SimpleAnimatorController>() == null) return true;
@@ -285,23 +287,28 @@ public class SiloDoorSync : Singleton<SiloDoorSync>, ISyncModule {
 				if (trigger.transform.parent == null) continue;
 				// the original close animation; its close-end event enables the failure trigger below
 				trigger.transform.parent.GetComponent<UT_SimpleAnimatorController>()?.SetAnimatorBool("close:true");
-			} else if (IsDoorCloseZone(trigger)) {
+			} else if (HasDoorClose(trigger)) {
 				// generic zone: the door's own close, idempotent when the door is already shut
 				for (int i = 0; i < trigger.onEnter.GetPersistentEventCount(); i++) {
-					if (trigger.onEnter.GetPersistentTarget(i) is UT_Door door) door.Close();
+					if (trigger.onEnter.GetPersistentTarget(i) is UT_Door door && trigger.onEnter.GetPersistentMethodName(i) == nameof(UT_Door.Close)) door.Close();
 				}
 			}
 		}
 	}
 
-	/// <summary>True if the zone's only onEnter action is UT_Door.Close.</summary>
-	private static bool IsDoorCloseZone(UT_TriggerZone zone) {
+	/// <summary>True while a zone that closes doors runs its onEnter on this machine: its UT_Door.Close calls are held.</summary>
+	public static bool SuppressDoorClose { get; private set; }
+
+	internal static void EndZoneEnter() => SuppressDoorClose = false;
+
+	/// <summary>True if the zone's onEnter closes at least one UT_Door.</summary>
+	private static bool HasDoorClose(UT_TriggerZone zone) {
 		var ev = zone.onEnter;
-		if (ev == null || ev.GetPersistentEventCount() == 0) return false;
+		if (ev == null) return false;
 		for (int i = 0; i < ev.GetPersistentEventCount(); i++) {
-			if (ev.GetPersistentTarget(i) is not UT_Door || ev.GetPersistentMethodName(i) != nameof(UT_Door.Close)) return false;
+			if (ev.GetPersistentTarget(i) is UT_Door && ev.GetPersistentMethodName(i) == nameof(UT_Door.Close)) return true;
 		}
-		return true;
+		return false;
 	}
 
 	#endregion
@@ -309,6 +316,11 @@ public class SiloDoorSync : Singleton<SiloDoorSync>, ISyncModule {
 
 [HarmonyPatch(typeof(UT_TriggerZone), "OnTriggerEnter")]
 public static class Patch_SiloDoor_Enter {
+	private static Exception? Finalizer(Exception? __exception) {
+		SiloDoorSync.EndZoneEnter();
+		return __exception;
+	}
+
 	private static bool Prefix(UT_TriggerZone __instance, Collider other) {
 		try {
 			return SiloDoorSync.OnTriggerEnter(__instance, other);

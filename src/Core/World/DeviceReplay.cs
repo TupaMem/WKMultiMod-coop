@@ -19,7 +19,7 @@ public static class Patch_DeviceReplay_DoorOpen {
 
 [HarmonyPatch(typeof(UT_Door), nameof(UT_Door.Close))]
 public static class Patch_DeviceReplay_DoorClose {
-	private static bool Prefix() => !ButtonSync.Applying;
+	private static bool Prefix() => !ButtonSync.Applying && !SiloDoorSync.SuppressDoorClose;
 }
 
 [HarmonyPatch(typeof(UT_Toggle), nameof(UT_Toggle.Toggle))]
