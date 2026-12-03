@@ -47,6 +47,15 @@ public class DeviceSync : Singleton<DeviceSync>, ISyncModule {
 	internal static bool DoorIsOpenState(UT_Door door) => DoorOpen(door);
 	internal static bool ToggleOnState(UT_Toggle toggle) => ToggleActive(toggle);
 
+	private static readonly AccessTools.FieldRef<UT_Door, bool> LatchedRef = AccessTools.FieldRefAccess<UT_Door, bool>("latched");
+
+	private sealed class PendingFinish {
+		public UnityEvent Finish = null!, FinishOpen = null!, FinishClose = null!;
+		public float Since;
+	}
+
+	// doors moved by a remote state: their finish events are held until the movement ends
+	private readonly Dictionary<UT_Door, PendingFinish> _pendingFinish = new();
 	private readonly Dictionary<ulong, CL_HoldLever> _levers = new();
 	private readonly Dictionary<ulong, float> _leverLastSent = new();
 	private readonly Dictionary<ulong, float> _remoteLeverTime = new();
@@ -78,6 +87,17 @@ public class DeviceSync : Singleton<DeviceSync>, ISyncModule {
 		Instance._remoteLeverTime.TryGetValue(KeyOf(lever), out float t) && Time.unscaledTime - t < REMOTE_LEVER_HOLD;
 
 	public void SyncUpdate(float deltaTime) {
+		foreach (var kv in new List<KeyValuePair<UT_Door, PendingFinish>>(_pendingFinish)) {
+			var door = kv.Key;
+			bool done = door == null || LatchedRef(door) || Time.unscaledTime - kv.Value.Since > 120f;
+			if (!done) continue;
+			if (door != null) {
+				door.finishEvent = kv.Value.Finish;
+				door.finishOpenEvent = kv.Value.FinishOpen;
+				door.finishCloseEvent = kv.Value.FinishClose;
+			}
+			_pendingFinish.Remove(door);
+		}
 		if (_snapshotLeft > 0 && Time.unscaledTime >= _snapshotAt && MPCore.CanSync) {
 			// a client asks twice: once the level has had time to load, and once more in case it had not
 			_snapshotLeft--;
@@ -139,6 +159,13 @@ public class DeviceSync : Singleton<DeviceSync>, ISyncModule {
 	private static void ApplyDoor(UT_Door door, bool open) {
 		var openEvent = door.openEvent;
 		var closeEvent = door.closeEvent;
+		var pending = Instance._pendingFinish;
+		if (!pending.ContainsKey(door)) {
+			pending[door] = new PendingFinish { Finish = door.finishEvent, FinishOpen = door.finishOpenEvent, FinishClose = door.finishCloseEvent, Since = Time.unscaledTime };
+		}
+		door.finishEvent = new UnityEvent();
+		door.finishOpenEvent = new UnityEvent();
+		door.finishCloseEvent = new UnityEvent();
 		Applying = true;
 		try {
 			door.openEvent = new UnityEvent();

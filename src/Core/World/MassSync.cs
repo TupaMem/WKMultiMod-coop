@@ -466,6 +466,9 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 				case TimerSync.KIND_TIMER:
 					TimerSync.Instance.HandlePacket(senderId, kind, reader);
 					return;
+				case SequenceSync.KIND_SEQUENCE:
+					SequenceSync.HandlePacket(reader);
+					return;
 				case KIND_STATE:
 				case KIND_PROGRESS:
 				case KIND_EVENT:
