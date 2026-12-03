@@ -28,6 +28,14 @@ public class GhostCamera : MonoBehaviour {
 	private Vector3 _savedCamTransformPos;
 	private Quaternion _savedCamTransformRot;
 	private bool _saved;
+	private float _fovLogTime;
+
+	private static bool TakeoverActive() {
+		foreach (var takeover in UnityEngine.Object.FindObjectsOfType<UT_CameraTakeover>(true)) {
+			if (takeover.isTakingOver) return true;
+		}
+		return false;
+	}
 	private float _bodyMoveTime;
 	private const float BODY_FOLLOW_DISTANCE = 12f;
 
@@ -173,6 +181,17 @@ public class GhostCamera : MonoBehaviour {
 			// drive the camera itself in world space: the camera children keep the dead view's tilt/roll
 			if (local.camTransform != null) local.camTransform.SetPositionAndRotation(camPos, rotation);
 			if (local.cam != null) local.cam.transform.SetPositionAndRotation(camPos, rotation);
+
+			// the ghost has no weapon zoom or computer view: a computer takeover on this machine (UT_CameraTakeover lerps
+			// the field of view to 90) must not leak into the ghost view
+			if (local.cam != null) {
+				float wanted = SettingsManager.settings.playerFOV;
+				if (Mathf.Abs(local.cam.fieldOfView - wanted) > 0.5f && Time.unscaledTime >= _fovLogTime) {
+					_fovLogTime = Time.unscaledTime + 5f;
+					MPMain.LogInfo($"[GhostCamera] fov {local.cam.fieldOfView:0.#} -> {wanted:0.#} (takeover active: {TakeoverActive()})");
+				}
+				local.cam.fieldOfView = wanted;
+			}
 
 			// the world streams levels around the local player: carry the (dead, collider-less) body along with the
 			// watched player so the ghost sees loaded tiles there
