@@ -864,6 +864,17 @@ public class GhostSync : Singleton<GhostSync>, ISyncModule {
 		if (!_localGhost && !local.IsDead()) return;
 
 		MPMain.LogInfo($"[GhostSync] revive start: {HandsState(local)}");
+		// a ghost that revived from a computer: its desktop is still open and holds the hands at the station;
+		// Deactivate moves the player to the seat, so it runs before the revive teleport below
+		try {
+			var computer = OS_Manager.activeComputer;
+			if (computer != null) {
+				computer.Deactivate();
+				MPMain.LogInfo("[GhostSync] revive: closed the computer the player was using");
+			}
+		} catch (Exception ex) {
+			MPMain.LogError($"[GhostSync] revive computer: {ex}");
+		}
 		GhostCamera.Stop();
 		var data = _localSave;
 		_localSave = null;
