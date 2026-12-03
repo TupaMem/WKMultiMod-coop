@@ -147,7 +147,8 @@ public class NetworkedItem : MonoBehaviour {
 	public void ApplyRemoteState(Vector3 position, Quaternion rotation, Vector3 velocity) {
 		transform.SetPositionAndRotation(position, rotation);
 
-		if (RigidBody != null && RigidBody.useGravity) RigidBody.linearVelocity = velocity;
+		// a kinematic body (remote-controlled item) takes no velocity; Unity warns on every such call
+		if (RigidBody != null && RigidBody.useGravity && !RigidBody.isKinematic) RigidBody.linearVelocity = velocity;
 		
 		if (!gameObject.activeSelf) gameObject.SetActive(true);
 	}

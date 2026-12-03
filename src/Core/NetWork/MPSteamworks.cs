@@ -1066,7 +1066,7 @@ public class MPSteamworks : MonoSingleton<MPSteamworks>, ISocketManager {
 
 	// 连接被本地或远程关闭
 	void ISocketManager.OnDisconnected(Connection connection, ConnectionInfo info) {
-		MPMain.LogError(Localization.GetLog("MPSteamworks.DisconnectedDetails", info.ToString()));
+		MPMain.LogError(Localization.GetLog("MPSteamworks.DisconnectedDetails", info.EndReason));
 		OnPlayerDisconnected(info.Identity.SteamId);
 	}
 

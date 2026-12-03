@@ -402,6 +402,12 @@ public class EnemySyncModule : Singleton<EnemySyncModule>, ISyncModule {
 	/// 实体启用时的增量回调 (由 Harmony Patch 调用)
 	/// </summary>
 	public void OnEntityEnabled(GameEntity entity) {
+		long perfStart = PerfProbe.Now();
+		OnEntityEnabledCore(entity);
+		PerfProbe.Note("EnemySync.onEntityEnabled", PerfProbe.MsSince(perfStart));
+	}
+
+	private void OnEntityEnabledCore(GameEntity entity) {
 		if (entity == null || !MPCore.IsReady || !IsEnabled) return;
 		if (!IsSyncableEnemy(entity)) return;
 		int instanceId = entity.gameObject.GetInstanceID();
@@ -809,7 +815,6 @@ public class EnemySyncModule : Singleton<EnemySyncModule>, ISyncModule {
 			// 存在重复ID生物 线性偏移hash
 			while (enemies.ContainsKey(networkId)) networkId++;
 			identity.Initialize(networkId);
-			MPMain.LogDebug($"hash: {networkId}");
 		}
 		// 该生物已经被记录 杀死该生物
 		if (_diedEntities.TryGetValue(identity.networkId, out var diedType)) {
@@ -847,7 +852,6 @@ public class EnemySyncModule : Singleton<EnemySyncModule>, ISyncModule {
 	/// </summary>
 	private ulong BuildStableNetworkId(Transform transform) {
 		string path = MPGameModeManager.IsCampaignMode ? MPUtil.BuildNamePath(transform) : MPUtil.BuildFullPath(transform);
-		MPMain.LogDebug($"NetworkId: {path}");
 		return MPUtil.Hash64(path);
 	}
 
@@ -1703,6 +1707,12 @@ public class EnemySyncModule : Singleton<EnemySyncModule>, ISyncModule {
 	/// 发送函数: <see cref="BroadcastInitialStateBatch"/>
 	/// </summary>
 	private void HandleInitialStateBatch(IDType senderId, DataReader reader) {
+		long perfStart = PerfProbe.Now();
+		HandleInitialStateBatchCore(senderId, reader);
+		PerfProbe.Note("EnemySync.initialStateBatch", PerfProbe.MsSince(perfStart));
+	}
+
+	private void HandleInitialStateBatchCore(IDType senderId, DataReader reader) {
 		byte count = reader.GetByte();
 		var unsubList = RentList<ulong>();
 		ApplyingRemoteState = true;

@@ -33,17 +33,26 @@ public class WorldSyncManager : MonoSingleton<WorldSyncManager> {
 	}
 
 	private void LateUpdate() {
+		PerfProbe.EndFrame();
 		// 全局调度前置条件校验
 		if (!MPCore.IsReady) return;
 		float deltaTime = Time.unscaledDeltaTime;
 		// Ready 阶段: 不依赖连接
 		foreach (var module in _modules.Values) {
-			if (module.IsEnabled) module.ReadyUpdate(deltaTime);
+			if (module.IsEnabled) {
+				long perfStart = PerfProbe.Now();
+				module.ReadyUpdate(deltaTime);
+				PerfProbe.Note(module.ModuleName, PerfProbe.MsSince(perfStart));
+			}
 		}
 		// Sync 阶段: 依赖连接
 		if (!MPCore.CanSync) return;
 		foreach (var module in _modules.Values) {
-			if (module.IsEnabled) module.SyncUpdate(deltaTime);
+			if (module.IsEnabled) {
+				long perfStart = PerfProbe.Now();
+				module.SyncUpdate(deltaTime);
+				PerfProbe.Note(module.ModuleName, PerfProbe.MsSince(perfStart));
+			}
 		}
 	}
 
