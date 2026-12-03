@@ -448,6 +448,10 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 				case ButtonSync.KIND_HOLD_DONE:
 					ButtonSync.Handle(kind, reader);
 					return;
+				case PropSync.KIND_POSE:
+				case PropSync.KIND_CLAIM:
+					PropSync.Instance.HandlePacket(senderId, kind, reader);
+					return;
 				case KIND_STATE:
 				case KIND_PROGRESS:
 				case KIND_EVENT:
