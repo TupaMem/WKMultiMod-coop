@@ -893,24 +893,24 @@ public class LobbySync : MonoSingleton<LobbySync> {
 		picture.color = new Color(0.12f, 0.12f, 0.12f, 1f);
 		StartCoroutine(LoadAvatar(friend, picture));
 
-		var badge = NewText("Badge", frameGo.transform, font, 14f, new Color(1f, 0.85f, 0.3f, 1f), TextAlignmentOptions.TopLeft);
+		var badge = NewText("Badge", frameGo.transform, font, 14f, Color.white, TextAlignmentOptions.TopLeft);
 		var badgeRect = (RectTransform)badge.transform;
 		badgeRect.anchorMin = Vector2.zero;
 		badgeRect.anchorMax = Vector2.one;
 		badgeRect.offsetMin = new Vector2(6f, 4f);
 		badgeRect.offsetMax = new Vector2(-4f, -4f);
-		badge.outlineWidth = 0.6f;
+		badge.outlineWidth = 0.15f;
 		badge.fontStyle = FontStyles.Bold;
 		badge.outlineColor = Color.black;
 
 		var name = NewText("Name", go.transform, font, 15.3f, Color.white, TextAlignmentOptions.Top);
-		PlaceBelow((RectTransform)name.transform, AVATAR_PX + 2f, 18f);
+		PlaceBelow((RectTransform)name.transform, AVATAR_PX + 2f, 24f);
 		name.text = friend.Name;
 		name.enableWordWrapping = false;
-		name.overflowMode = TextOverflowModes.Ellipsis;
+		name.overflowMode = TextOverflowModes.Overflow; // Ellipsis hid the line: the rect was shorter than the line height
 
 		var status = NewText("Status", go.transform, font, 12.75f, Color.white, TextAlignmentOptions.Top);
-		PlaceBelow((RectTransform)status.transform, AVATAR_PX + 20f, 16f);
+		PlaceBelow((RectTransform)status.transform, AVATAR_PX + 26f, 16f);
 
 		return go;
 	}
