@@ -94,6 +94,33 @@ public class GhostSync : Singleton<GhostSync>, ISyncModule {
 	private static bool _reloadingFromShortcut;
 	// a revive that waits for the main-route reload (the ghost's world was a shortcut frame)
 	private static (Vector3 pos, float yaw, bool hasPos)? _pendingRevive;
+
+	private static readonly AccessTools.FieldRef<ENT_Player, bool> HideHandsRef =
+		AccessTools.FieldRefAccess<ENT_Player, bool>("hideHands");
+
+	/// <summary>
+	/// A death while the hands hold something leaves them mid-interaction: the grab stays latched and the interaction
+	/// locks stay on (no release, no Esc). Let go of everything and clear those locks.
+	/// </summary>
+	internal static void ResetHands(ENT_Player p) {
+		try {
+			if (p?.hands != null) {
+				foreach (var hand in p.hands) {
+					if (hand == null) continue;
+					hand.EndInteraction(endAll: true);
+					hand.DropHand(skipWait: true);
+					hand.SetLocked(false);
+					hand.SetCanInteract(true);
+					hand.SetHandWait(0f);
+				}
+			}
+			HideHandsRef(p) = false;
+			p.UnLock();
+			if (CL_GameManager.gMan != null) CL_GameManager.gMan.lockPlayer = false;
+		} catch (Exception ex) {
+			MPMain.LogError($"[GhostSync] reset hands: {ex}");
+		}
+	}
 	private float _shortcutEmptySince = -1f;
 	private const float SHORTCUT_EMPTY_DELAY = 3f;
 
@@ -489,6 +516,7 @@ public class GhostSync : Singleton<GhostSync>, ISyncModule {
 		_localGhostSeparate = MassSync.LocalOwnership;
 
 		// no KillEffects: its "death" sound set is the death music sting; the black-and-white dead view stays
+		ResetHands(local);
 		try {
 			StatManager.sessionStats.UpdateStatistic("deaths", 1,
 				StatManager.Statistic.DataType.Int, StatManager.Statistic.ModType.Add);
@@ -828,6 +856,7 @@ public class GhostSync : Singleton<GhostSync>, ISyncModule {
 				data.LoadDataIntoPlayer(local, loadInventory: true, loadPerks: true, loadBuffs: true);
 			}
 			if (local.IsDead()) local.Revive();
+			ResetHands(local);
 			// what the vanilla disk revive does after Revive(): clear the dead tag, unlock, drop the death view
 			local.GetTagger()?.RemoveTag("Dead");
 			local.dead = false;
