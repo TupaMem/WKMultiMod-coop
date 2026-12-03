@@ -13,7 +13,3 @@ FULL package (WKMultiMod-coop-<version>-full.zip) - nothing else to download:
   2. Распаковать весь архив в папку игры (рядом с "White Knuckle.exe") с заменой файлов.
   3. Linux / Steam Deck (Proton): в параметрах запуска указать  WINEDLLOVERRIDES="winhttp=n,b" %command%
   4. Запускать игру из Steam. Если стоял старый плагин "Simple Multi Player" в BepInEx/plugins - удалить его.
-
-r2modman package (WKMultiMod-coop-<version>-r2modman.zip):
-  r2modman -> Settings -> Import local mod -> choose the zip. Disable/remove "Simple_Multi_Player" in the same profile.
-  r2modman -> Settings -> Import local mod -> выбрать архив. Старый "Simple_Multi_Player" в профиле отключить/удалить.

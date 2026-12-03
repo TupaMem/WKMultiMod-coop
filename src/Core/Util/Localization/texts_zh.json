@@ -584,7 +584,8 @@
     "Stay": "Stay",
     "Leave": "Leave",
     "ReadyCount": "READY ({0}/{1})",
-    "NotReadyCount": "PLAYERS NOT READY ({0}/{1})"
+    "NotReadyCount": "PLAYERS NOT READY ({0}/{1})",
+    "PlayersNotReady": "玩家未准备 ({0}/{1})"
   },
   "UI_Manager": {
     "ButtonTemplateNotFound": "[MP UI] 按钮模板 'Cosmetics' 未找到",

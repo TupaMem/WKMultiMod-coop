@@ -304,7 +304,7 @@ public class LobbySync : MonoSingleton<LobbySync> {
 		if (!UiOpen) return;
 		// a client promoted to host while still in the late-join lobby still has to enter the run
 		if (_lateJoin) JoinRunAsGhost();
-		else if (MPSteamworks.IsHost && AllReady()) HostStartRun();
+		else if (MPSteamworks.IsHost) HostPressed();
 		else ToggleReady();
 	}
 
@@ -341,10 +341,35 @@ public class LobbySync : MonoSingleton<LobbySync> {
 		RefreshAvatars();
 	}
 
-	/// <summary>Everybody, the host included, confirmed readiness.</summary>
-	private bool AllReady() {
-		var (ready, total) = ReadyCount();
-		return total > 0 && ready == total;
+	/// <summary>Every client confirmed readiness (a solo host passes trivially).</summary>
+	private bool AllClientsReady() {
+		var (ready, total) = ClientReadyCount();
+		return ready == total;
+	}
+
+	private (int ready, int total) ClientReadyCount() {
+		int ready = 0, total = 0;
+		foreach (var member in MPSteamworks.Instance.Members) {
+			if (member.Id == 0 || member.Id == MPSteamworks.UserSteamId) continue;
+			total++;
+			if (IsReady(member.Id.Value)) ready++;
+		}
+		return (ready, total);
+	}
+
+	/// <summary>
+	/// Host press. While some client is not ready the button is grey and a press removes the host's own readiness.
+	/// When every client is ready the button reads READY: the press confirms the host and starts the run.
+	/// </summary>
+	private void HostPressed() {
+		if (!AllClientsReady()) {
+			MPSteamworks.Instance.SetMemberData(MPKeys.READY, "0");
+			UpdatePlayButton();
+			RefreshAvatars();
+			return;
+		}
+		MPSteamworks.Instance.SetMemberData(MPKeys.READY, "1");
+		HostStartRun();
 	}
 
 	private (int ready, int total) ReadyCount() {
@@ -358,7 +383,7 @@ public class LobbySync : MonoSingleton<LobbySync> {
 	}
 
 	private void HostStartRun() {
-		if (!MPSteamworks.IsHost || !InLobbyPhase || !AllReady()) return;
+		if (!MPSteamworks.IsHost || !InLobbyPhase || !AllClientsReady()) return;
 
 		var mode = _panel?.GetGamemode() ?? _mode;
 		if (mode == null) return;
@@ -453,6 +478,8 @@ public class LobbySync : MonoSingleton<LobbySync> {
 		HideMultiPlay(_panel, false);
 		_leaveConfirmOpen = false;
 		_cardRow = null;
+		_playImageColor = null;
+		_playTextColor = null;
 		UiOpen = false;
 		ActivePanel = null;
 		_panel = null;
@@ -553,16 +580,43 @@ public class LobbySync : MonoSingleton<LobbySync> {
 		var play = FindPlayButton(_panel);
 		if (_lateJoin) {
 			_panel.playText.text = Localization.Get("LobbySync.JoinRun");
-			if (play != null) play.interactable = true;
+			SetPlayActive(play, true);
+		} else if (MPSteamworks.IsHost) {
+			var (ready, total) = ClientReadyCount();
+			bool all = ready == total;
+			_panel.playText.text = all
+				? Localization.Get("LobbySync.Ready")
+				: Localization.Get("LobbySync.PlayersNotReady", ready, total);
+			SetPlayActive(play, all);
 		} else {
-			var (ready, total) = ReadyCount();
 			bool self = IsReady(MPSteamworks.UserSteamId);
-			string text;
-			if (MPSteamworks.IsHost && ready == total && total > 0) text = Localization.Get("LobbySync.Play");
-			else if (!self) text = Localization.Get("LobbySync.ReadyCount", ready, total);
-			else text = Localization.Get("LobbySync.NotReadyCount", ready, total);
-			_panel.playText.text = text;
-			if (play != null) play.interactable = true;
+			_panel.playText.text = self
+				? Localization.Get("LobbySync.CancelReady")
+				: Localization.Get("LobbySync.Ready");
+			SetPlayActive(play, true);
+		}
+	}
+
+	private Color? _playImageColor;
+	private Color? _playTextColor;
+
+	/// <summary>
+	/// Active keeps the original colours; inactive is greyed out. The button stays clickable: for the host a press
+	/// on the grey button removes its readiness.
+	/// </summary>
+	private void SetPlayActive(Button? play, bool active) {
+		if (play != null) play.interactable = true;
+		var image = play != null ? play.targetGraphic as Image : null;
+		if (image != null) {
+			_playImageColor ??= image.color;
+			var c = _playImageColor.Value;
+			image.color = active ? c : new Color(c.r * 0.35f, c.g * 0.35f, c.b * 0.35f, c.a);
+		}
+		var text = _panel?.playText;
+		if (text != null) {
+			_playTextColor ??= text.color;
+			var c = _playTextColor.Value;
+			text.color = active ? c : new Color(0.45f, 0.45f, 0.45f, c.a);
 		}
 	}
 
@@ -582,8 +636,9 @@ public class LobbySync : MonoSingleton<LobbySync> {
 
 	#region[Avatars]
 
-	private const float CARD_WIDTH = 240f;
-	private const float CARD_HEIGHT = 64f;
+	private const float CARD_WIDTH = 132f;
+	private const float CARD_HEIGHT = 104f;
+	private const float AVATAR_PX = 58f;   // 10% smaller than 64
 
 	// optimistic UI: the lobby / member data round-trip through Steam takes a moment
 	private string? _pendingMode;
@@ -816,10 +871,10 @@ public class LobbySync : MonoSingleton<LobbySync> {
 		var frameGo = new GameObject("Frame", typeof(RectTransform), typeof(Image), typeof(Button));
 		frameGo.transform.SetParent(go.transform, false);
 		var frameRect = (RectTransform)frameGo.transform;
-		frameRect.anchorMin = frameRect.anchorMax = new Vector2(0f, 0.5f);
-		frameRect.pivot = new Vector2(0f, 0.5f);
+		frameRect.anchorMin = frameRect.anchorMax = new Vector2(0.5f, 1f);
+		frameRect.pivot = new Vector2(0.5f, 1f);
 		frameRect.anchoredPosition = Vector2.zero;
-		frameRect.sizeDelta = new Vector2(64f, 64f);
+		frameRect.sizeDelta = new Vector2(AVATAR_PX, AVATAR_PX);
 		var frame = frameGo.GetComponent<Image>();
 		frame.color = new Color(0.85f, 0.25f, 0.2f, 1f);
 		var button = frameGo.GetComponent<Button>();
@@ -844,17 +899,18 @@ public class LobbySync : MonoSingleton<LobbySync> {
 		badgeRect.anchorMax = Vector2.one;
 		badgeRect.offsetMin = new Vector2(6f, 4f);
 		badgeRect.offsetMax = new Vector2(-4f, -4f);
-		badge.outlineWidth = 0.25f;
+		badge.outlineWidth = 0.6f;
+		badge.fontStyle = FontStyles.Bold;
 		badge.outlineColor = Color.black;
 
-		var name = NewText("Name", go.transform, font, 18f, Color.white, TextAlignmentOptions.Left);
-		PlaceRight((RectTransform)name.transform, 10f, 24f);
+		var name = NewText("Name", go.transform, font, 15.3f, Color.white, TextAlignmentOptions.Top);
+		PlaceBelow((RectTransform)name.transform, AVATAR_PX + 2f, 18f);
 		name.text = friend.Name;
 		name.enableWordWrapping = false;
 		name.overflowMode = TextOverflowModes.Ellipsis;
 
-		var status = NewText("Status", go.transform, font, 15f, Color.white, TextAlignmentOptions.Left);
-		PlaceRight((RectTransform)status.transform, 36f, 20f);
+		var status = NewText("Status", go.transform, font, 12.75f, Color.white, TextAlignmentOptions.Top);
+		PlaceBelow((RectTransform)status.transform, AVATAR_PX + 20f, 16f);
 
 		return go;
 	}
@@ -871,12 +927,12 @@ public class LobbySync : MonoSingleton<LobbySync> {
 		return text;
 	}
 
-	/// <summary>Text to the right of the 64 px avatar, <paramref name="top"/> px down from the card top.</summary>
-	private static void PlaceRight(RectTransform rect, float top, float height) {
+	/// <summary>Text under the avatar, <paramref name="top"/> px down from the card top, full card width.</summary>
+	private static void PlaceBelow(RectTransform rect, float top, float height) {
 		rect.anchorMin = new Vector2(0f, 1f);
 		rect.anchorMax = new Vector2(1f, 1f);
-		rect.pivot = new Vector2(0f, 1f);
-		rect.offsetMin = new Vector2(74f, -top - height);
+		rect.pivot = new Vector2(0.5f, 1f);
+		rect.offsetMin = new Vector2(0f, -top - height);
 		rect.offsetMax = new Vector2(0f, -top);
 	}
 

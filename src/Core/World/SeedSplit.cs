@@ -205,15 +205,32 @@ public class SeedSplit : Singleton<SeedSplit>, ISyncModule {
 	}
 
 	/// <summary>Client seeds that count for the given level ordinal (sorted by steam id). Never empty.</summary>
-	public List<int> SeedsForOrdinal(int ordinal) {
+	public List<int> SeedsForOrdinal(int ordinal, bool shortcut = false) {
 		var table = ReadTable();
 		Epoch? chosen = null;
 		if (table != null && table.master == CurrentMaster) {
 			foreach (var e in table.epochs) if (ordinal < 0 || e.from <= ordinal) chosen = e;
 		}
 		chosen ??= CurrentMembers();
-		if (chosen.seeds.Count == 0) return new List<int> { OwnSeed };
-		return chosen.seeds;
+		// loot multiplies only by the players on the same route as the tile, not by the whole lobby
+		var seeds = new List<int>();
+		for (int i = 0; i < chosen.ids.Count && i < chosen.seeds.Count; i++) {
+			if (OnShortcut(chosen.ids[i]) != shortcut) continue;
+			seeds.Add(chosen.seeds[i]);
+		}
+		if (seeds.Count == 0) seeds.Add(OwnSeed);
+		return seeds;
+	}
+
+	/// <summary>The player is in another coordinate frame (a shortcut that is not merged yet).</summary>
+	private static bool OnShortcut(IDType id) =>
+		id == MPSteamworks.UserSteamId ? MassSync.LocalOwnership : MassSync.Instance.IsSeparate(id);
+
+	/// <summary>The tile belongs to a generated side branch (a shortcut), not to the root route.</summary>
+	private static bool IsShortcutLevel(M_Level? level) {
+		if (level == null || WorldLoader.instance == null) return false;
+		var branch = WorldLoader.instance.GetBranchOfLevel(level);
+		return branch != null && branch.generationBranch != null;
 	}
 
 	#endregion
@@ -256,9 +273,10 @@ public class SeedSplit : Singleton<SeedSplit>, ISyncModule {
 
 	/// <summary>Client seeds for content under this transform; records progress for epoch boundaries.</summary>
 	public List<int> SeedsFor(Transform t) {
-		int ordinal = OrdinalOf(t != null ? t.GetComponentInParent<M_Level>(true) : null);
+		var level = t != null ? t.GetComponentInParent<M_Level>(true) : null;
+		int ordinal = OrdinalOf(level);
 		if (ordinal > _maxStartedOrdinal) _maxStartedOrdinal = ordinal;
-		return SeedsForOrdinal(ordinal);
+		return SeedsForOrdinal(ordinal, IsShortcutLevel(level));
 	}
 
 	#endregion

@@ -1,4 +1,4 @@
-﻿# WKMultiMod co-op fork
+# WKMultiMod co-op fork
 
 > **This is a fork.** The original mod is **[WKMultiMod](https://github.com/Shen-X-L/WKMultiMod)** by
 > **[Shen-X-L](https://github.com/Shen-X-L)** (MIT License). All credit for the multiplayer base belongs to the
@@ -28,8 +28,6 @@ Download from [Releases](../../releases) - the original mod is **not** needed:
 - **`WKMultiMod-coop-<version>-full.zip`** - everything (BepInEx + the mod). Extract into the game folder
   (Steam -> White Knuckle -> Manage -> Browse local files, next to `White Knuckle.exe`), replace files, start from
   Steam. Linux / Steam Deck (Proton): launch options `WINEDLLOVERRIDES="winhttp=n,b" %command%`.
-- **`WKMultiMod-coop-<version>-r2modman.zip`** - for r2modman: Settings -> Import local mod. Disable the original
-  Simple_Multi_Player in that profile.
 
 Details (EN/RU): [package/INSTALL.txt](package/INSTALL.txt).
 

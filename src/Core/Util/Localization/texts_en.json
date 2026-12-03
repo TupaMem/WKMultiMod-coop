@@ -548,7 +548,8 @@
     "Stay": "Stay",
     "Leave": "Leave",
     "ReadyCount": "READY ({0}/{1})",
-    "NotReadyCount": "PLAYERS NOT READY ({0}/{1})"
+    "NotReadyCount": "PLAYERS NOT READY ({0}/{1})",
+    "PlayersNotReady": "PLAYERS NOT READY ({0}/{1})"
   },
   "UI_Manager": {
     "ButtonTemplateNotFound": "[MP UI] Button template 'Cosmetics' not found",

@@ -6,7 +6,6 @@ Usage: python3 tools/package.py [BUILD_DIR] [OUT_DIR]
   OUT_DIR:   where the zips go (default dist)
 Produces:
   WKMultiMod-coop-<ver>-full.zip      game folder package (BepInEx + plugin), nothing else to download
-  WKMultiMod-coop-<ver>-r2modman.zip  Thunderstore-format package for r2modman "Import local mod"
 """
 import json, os, re, sys, zipfile
 
@@ -41,14 +40,7 @@ with zipfile.ZipFile(full, "w", zipfile.ZIP_DEFLATED) as z:
         z.write(src, f"{PLUGIN_DIR}/{name}")
     z.write(os.path.join(PKG, "INSTALL.txt"), "INSTALL-WKMultiMod-coop.txt")
 
-r2 = os.path.join(OUT, f"WKMultiMod-coop-{version}-r2modman.zip")
-with zipfile.ZipFile(r2, "w", zipfile.ZIP_DEFLATED) as z:
-    z.write(os.path.join(PKG, "manifest.json"), "manifest.json")
-    for src, name in plugin:
-        z.write(src, name)
-    z.write(os.path.join(PKG, "INSTALL.txt"), "INSTALL.txt")
-
-for p in (full, r2):
+for p in (full,):
     with zipfile.ZipFile(p) as z:
         assert z.testzip() is None
         print(p, os.path.getsize(p), "bytes,", len(z.namelist()), "files")
