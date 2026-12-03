@@ -458,7 +458,13 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 				case DeviceSync.KIND_DOOR:
 				case DeviceSync.KIND_TOGGLE:
 				case DeviceSync.KIND_LEVER:
+				case DeviceSync.KIND_COUNTER:
+				case DeviceSync.KIND_SNAPSHOT_REQ:
+				case DeviceSync.KIND_SNAPSHOT:
 					DeviceSync.Instance.HandlePacket(senderId, kind, reader);
+					return;
+				case TimerSync.KIND_TIMER:
+					TimerSync.Instance.HandlePacket(senderId, kind, reader);
 					return;
 				case KIND_STATE:
 				case KIND_PROGRESS:

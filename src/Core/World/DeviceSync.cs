@@ -29,7 +29,7 @@ public class DeviceSync : Singleton<DeviceSync>, ISyncModule {
 	public const byte KIND_SNAPSHOT_REQ = 26;  // client -> host: send me the state of this scene
 	public const byte KIND_SNAPSHOT = 27;      // host -> client: ushort count, entries (byte type, ulong key, value)
 
-	private const byte T_DOOR = 0, T_UTOGGLE = 1, T_CTOGGLE = 2, T_LEVER = 3, T_COUNTER = 4;
+	private const byte T_DOOR = 0, T_UTOGGLE = 1, T_CTOGGLE = 2, T_LEVER = 3, T_COUNTER = 4, T_TIMER = 5;
 	private const float LEVER_HZ = 0.1f;
 	private const float LEVER_STEP = 0.5f;        // degrees before a lever angle is sent
 	private const float REMOTE_LEVER_HOLD = 0.5f; // seconds a lever stays remote-driven after its last packet
@@ -201,6 +201,11 @@ public class DeviceSync : Singleton<DeviceSync>, ISyncModule {
 			ulong key = KeyOf(c); int count = c.count;
 			entries.Add(w => { w.Put(T_COUNTER); w.Put(key); w.Put(count); });
 		}
+		foreach (var t in UnityEngine.Object.FindObjectsOfType<UT_Timer>(true)) {
+			ulong key = TimerSync.KeyOf(t);
+			var (running, left, fired) = TimerSync.ViewOf(t);
+			entries.Add(w => { w.Put(T_TIMER); w.Put(key); w.Put(running); w.Put(left); w.Put((ulong)fired); });
+		}
 		var writer = GetWriter(MPSteamworks.UserSteamId, target, PacketType.WorldStateSync);
 		writer.Put(KIND_SNAPSHOT);
 		writer.Put((ushort)Math.Min(entries.Count, ushort.MaxValue));
@@ -281,6 +286,15 @@ public class DeviceSync : Singleton<DeviceSync>, ISyncModule {
 			}
 			case T_LEVER: {
 				ApplyLever(key, reader.GetFloat());
+				break;
+			}
+			case T_TIMER: {
+				bool running = reader.GetBool();
+				float left = reader.GetFloat();
+				ulong fired = reader.GetULong();
+				foreach (var t in UnityEngine.Object.FindObjectsOfType<UT_Timer>(true)) {
+					if (KeyOf(t) == key && !TimerSync.IsOwner(t)) { TimerSync.ApplyState(t, running, left, (uint)fired); break; }
+				}
 				break;
 			}
 			case T_COUNTER: {
