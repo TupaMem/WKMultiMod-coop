@@ -50,6 +50,12 @@ public class ShortcutMergeModule : Singleton<ShortcutMergeModule>, ISyncModule {
 	private float _lastSettleCheck = -1f;
 	private LevelInfo? _loggedAnchorLevel;
 
+	private static string DescribeBranch(BranchInfo branch) {
+		string first = branch.levelTracker.Count > 0 ? branch.levelTracker[0]?.GetLevel()?.levelName ?? "?" : "-";
+		string last = branch.levelTracker.Count > 0 ? branch.levelTracker[branch.levelTracker.Count - 1]?.GetLevel()?.levelName ?? "?" : "-";
+		return $"id={branch.id} levels={branch.levelTracker.Count} {first}..{last} generated={branch.generationBranch != null} parentLevel={branch.parentLevel?.GetLevel()?.levelName ?? "-"}";
+	}
+
 	private ShortcutMergeModule() {
 		EventBusGame.OnGenerateLevelsStart += OnGenerateStart;
 		EventBusGame.OnGenerateLevelsEnd += OnGenerateEnd;
@@ -121,6 +127,7 @@ public class ShortcutMergeModule : Singleton<ShortcutMergeModule>, ISyncModule {
 		if (loader == null || branch == null || branch.generationBranch != null) return;
 		if (genParams != null && (genParams.generationType == GenerationParameters.GenerationType.saveLoad
 			|| genParams.generationType == GenerationParameters.GenerationType.generateUntilFound)) return;
+		MPMain.LogInfo($"[MP ShortcutMerge] branch generated: {DescribeBranch(branch)}");
 		if (_routeOwner != loader) {
 			_mainRoute.Clear();
 			_routeOwner = loader;
@@ -141,6 +148,19 @@ public class ShortcutMergeModule : Singleton<ShortcutMergeModule>, ISyncModule {
 		}
 		_mainRoute.AddRange(current);
 		MPMain.LogInfo($"[MP ShortcutMerge] Main route recorded: {_mainRoute.Count} levels ({_mainRoute[0].name} .. {_mainRoute[_mainRoute.Count - 1].name})");
+	}
+
+	/// <summary>Diagnostics: the branch the local player stands in and whether it is a generated (shortcut) branch.</summary>
+	internal static string DescribeCurrent() {
+		try {
+			var branch = WorldLoader.instance?.currentBranch;
+			string level = WorldLoader.GetCurrentLevelFromBounds()?.GetLevel()?.levelName ?? "?";
+			if (branch == null) return $"level={level} branch=none";
+			string parent = branch.parentLevel?.GetLevel()?.levelName ?? "-";
+			return $"level={level} branch={branch.id} generated={branch.generationBranch != null} parentLevel={parent} separate={InSeparateFrame}";
+		} catch (Exception ex) {
+			return $"describe failed: {ex.Message}";
+		}
 	}
 
 	/// <summary>

@@ -138,6 +138,7 @@ public class SiloDoorSync : Singleton<SiloDoorSync>, ISyncModule {
 		}
 		if (!_reported.Add(key)) return;
 		int level = SeedSplit.Instance.OrdinalOf(zone.GetComponentInParent<M_Level>(true));
+		MPMain.LogInfo($"[DoorSync] crossed {key:x} ordinal={level} {ShortcutMergeModule.DescribeCurrent()}");
 		if (MPSteamworks.IsHost) HandleCross(MPSteamworks.UserSteamId, key, zone.transform.position.y, level);
 		else SendCross(key, zone.transform.position.y, level);
 	}
@@ -255,6 +256,7 @@ public class SiloDoorSync : Singleton<SiloDoorSync>, ISyncModule {
 					: GhostSync.IsOutOfRun(id) ? "out of run"
 					: id != MPSteamworks.UserSteamId && MassSync.Instance.IsSeparate(id, SHORTCUT_FRESH) ? "shortcut"
 					: "above/unknown";
+				if (id != MPSteamworks.UserSteamId) why += " (" + MassSync.Instance.ProgressInfo(id) + ")";
 				parts.Add($"{id}:{why}");
 			}
 			MPMain.LogInfo($"[DoorSync] closing at y {doorY:0.#}: {string.Join(", ", parts)}");

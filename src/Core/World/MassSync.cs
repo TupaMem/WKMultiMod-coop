@@ -296,7 +296,9 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 
 	public void ReadyUpdate(float deltaTime) {
 		// a campaign shortcut player runs their own local mass until the world merges back into the main route
-		LocalOwnership = SharedMode && ShortcutMergeModule.ModeOn && ShortcutMergeModule.InSeparateFrame;
+		bool separate = SharedMode && ShortcutMergeModule.ModeOn && ShortcutMergeModule.InSeparateFrame;
+		if (separate != LocalOwnership) MPMain.LogInfo($"[MassSync] local separate frame: {separate} ({ShortcutMergeModule.DescribeCurrent()})");
+		LocalOwnership = separate;
 		if (!SharedMode) {
 			PhantomOwnership = false;
 			return;
@@ -1178,6 +1180,12 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 		_progress.TryGetValue(id, out var report)
 		&& Time.unscaledTime - report.Time <= maxAge
 		&& report.Separate;
+
+	/// <summary>Diagnostics: the last progress report of a remote player.</summary>
+	internal string ProgressInfo(IDType id) =>
+		_progress.TryGetValue(id, out var report)
+			? $"ord={report.Ordinal} separate={report.Separate} phantom={report.Phantom} age={Time.unscaledTime - report.Time:0.0}s"
+			: "no progress";
 
 	/// <summary>True if a fresh progress report says this player runs a locked-out phantom mass.</summary>
 	private bool IsPhantom(IDType id) =>

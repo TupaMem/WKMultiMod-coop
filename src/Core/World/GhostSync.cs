@@ -102,6 +102,17 @@ public class GhostSync : Singleton<GhostSync>, ISyncModule {
 	/// A death while the hands hold something leaves them mid-interaction: the grab stays latched and the interaction
 	/// locks stay on (no release, no Esc). Let go of everything and clear those locks.
 	/// </summary>
+	/// <summary>Diagnostics: dead/lock flags and what each hand holds.</summary>
+	internal static string HandsState(ENT_Player p) {
+		try {
+			var parts = new List<string>();
+			for (int i = 0; i < p.hands.Length; i++) parts.Add(p.hands[i] == null ? "null" : $"#{i}:{(p.hands[i].inventoryHand?.currentItem == null ? "empty" : "held")}");
+			return $"dead={p.IsDead()} locked={p.IsLocked()} hands=[{string.Join(", ", parts)}]";
+		} catch (Exception ex) {
+			return $"hands state failed: {ex.Message}";
+		}
+	}
+
 	internal static void ResetHands(ENT_Player p) {
 		try {
 			if (p?.hands != null) {
@@ -510,6 +521,7 @@ public class GhostSync : Singleton<GhostSync>, ISyncModule {
 			return true;
 		}
 
+		MPMain.LogInfo($"[GhostSync] death: {HandsState(local)}");
 		CaptureLocalSave(local);
 		ReportLocalDeath(true);
 		_localGhost = true;
@@ -844,6 +856,7 @@ public class GhostSync : Singleton<GhostSync>, ISyncModule {
 		if (local == null) return;
 		if (!_localGhost && !local.IsDead()) return;
 
+		MPMain.LogInfo($"[GhostSync] revive start: {HandsState(local)}");
 		GhostCamera.Stop();
 		var data = _localSave;
 		_localSave = null;
@@ -856,6 +869,7 @@ public class GhostSync : Singleton<GhostSync>, ISyncModule {
 				data.LoadDataIntoPlayer(local, loadInventory: true, loadPerks: true, loadBuffs: true);
 			}
 			if (local.IsDead()) local.Revive();
+			MPMain.LogInfo($"[GhostSync] after Revive(): {HandsState(local)}");
 			ResetHands(local);
 			// what the vanilla disk revive does after Revive(): clear the dead tag, unlock, drop the death view
 			local.GetTagger()?.RemoveTag("Dead");
