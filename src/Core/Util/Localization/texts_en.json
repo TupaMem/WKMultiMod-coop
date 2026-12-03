@@ -521,6 +521,12 @@
     "LobbyButtonTemplateNull": "[MP UI] Lobby button object template is null"
   },
   "LobbySync": {
+    "RulePvp": "PvP",
+    "RulePvpDesc": "Players can damage each other.",
+    "RuleCheats": "Cheats",
+    "RuleCheatsDesc": "Allow console cheats in this lobby.",
+    "RuleBindSync": "Sync bindings",
+    "RuleBindSyncDesc": "Share the host's bindings and trinkets with everyone.",
     "Play": "PLAY",
     "Ready": "READY",
     "CancelReady": "CANCEL READY",

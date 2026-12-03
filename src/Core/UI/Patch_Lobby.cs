@@ -32,6 +32,7 @@ public class Patch_UI_GamemodeScreen_Panel_FillSettings {
 	static void Postfix(UI_GamemodeScreen_Panel __instance) {
 		if (!LobbySync.UiOpen || LobbySync.ActivePanel != __instance) return;
 		LobbySync.Instance.BuildMaxPlayersSlider(__instance);
+		LobbySync.Instance.BuildRuleRows(__instance);
 	}
 }
 

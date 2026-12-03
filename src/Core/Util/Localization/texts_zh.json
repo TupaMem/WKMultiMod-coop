@@ -557,6 +557,12 @@
     "LobbyButtonTemplateNull": "[MP UI] 大厅按钮对象模板为空"
   },
   "LobbySync": {
+    "RulePvp": "PvP",
+    "RulePvpDesc": "玩家之间可以互相造成伤害。",
+    "RuleCheats": "作弊",
+    "RuleCheatsDesc": "允许在本大厅使用控制台作弊。",
+    "RuleBindSync": "同步绑定",
+    "RuleBindSyncDesc": "与所有人同步房主的绑定和饰品。",
     "Play": "开始",
     "Ready": "准备",
     "CancelReady": "取消准备",

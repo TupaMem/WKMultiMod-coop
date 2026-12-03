@@ -14,6 +14,7 @@ using WKMPMod.Core;
 using WKMPMod.Data;
 using WKMPMod.NetWork;
 using WKMPMod.Patch;
+using WKMPMod.Team;
 using WKMPMod.Util;
 using WKMPMod.World;
 using static WKMPMod.Core.MPGameModeManager;
@@ -49,6 +50,8 @@ public class LobbySync : MonoSingleton<LobbySync> {
 	private readonly Dictionary<ulong, GameObject> _avatars = new();
 	private GameObject? _maxPlayersRow;
 	private Slider? _maxPlayersSlider;
+	private readonly Dictionary<RuleKind, Toggle> _ruleToggles = new();
+	private bool _playTextMissingLogged;
 
 	// A client that joined while a run was already in progress waits in the lobby screen and
 	// enters the run as a ghost when it presses JOIN RUN.
@@ -577,19 +580,20 @@ public class LobbySync : MonoSingleton<LobbySync> {
 	#region[UI state]
 
 	private void UpdatePlayButton() {
-		if (_panel == null || _panel.playText == null) return;
+		if (_panel == null) return;
+		RefreshRuleRows();
 
 		var play = FindPlayButton(_panel);
 		if (_lateJoin) {
-			_panel.playText.text = Localization.Get("LobbySync.JoinRun");
+			SetPlayText(play, Localization.Get("LobbySync.JoinRun"));
 			SetPlayLook(play, PlayLook.Normal);
 		} else if (MPSteamworks.IsHost) {
 			UpdateHostButton(play);
 		} else {
 			bool self = IsReady(MPSteamworks.UserSteamId);
-			_panel.playText.text = self
+			SetPlayText(play, self
 				? Localization.Get("LobbySync.CancelReady")
-				: Localization.Get("LobbySync.Ready");
+				: Localization.Get("LobbySync.Ready"));
 			SetPlayLook(play, self ? PlayLook.Ready : PlayLook.Normal);
 		}
 	}
@@ -608,17 +612,17 @@ public class LobbySync : MonoSingleton<LobbySync> {
 			self = false;
 		}
 		if (othersTotal == 0) {
-			_panel!.playText.text = Localization.Get("LobbySync.Play");
+			SetPlayText(play, Localization.Get("LobbySync.Play"));
 			SetPlayLook(play, PlayLook.Attention);
 		} else if (!othersAll) {
 			var (ready, total) = ReadyCount();
-			_panel!.playText.text = Localization.Get("LobbySync.PlayersNotReady", ready, total);
+			SetPlayText(play, Localization.Get("LobbySync.PlayersNotReady", ready, total));
 			SetPlayLook(play, PlayLook.Dimmed);
 		} else if (!self) {
-			_panel!.playText.text = Localization.Get("LobbySync.Ready");
+			SetPlayText(play, Localization.Get("LobbySync.Ready"));
 			SetPlayLook(play, PlayLook.Attention);
 		} else {
-			_panel!.playText.text = Localization.Get("LobbySync.Play");
+			SetPlayText(play, Localization.Get("LobbySync.Play"));
 			SetPlayLook(play, PlayLook.Attention);
 		}
 	}
@@ -654,6 +658,122 @@ public class LobbySync : MonoSingleton<LobbySync> {
 			text.color = look == PlayLook.Dimmed ? new Color(0.45f, 0.45f, 0.45f, c.a) : c;
 		}
 	}
+
+	#region[Host rules shown in the lobby]
+
+	private enum RuleKind { Pvp, Cheats, BindSync }
+
+	/// <summary>Writes the play label to the panel and to the text of the button the player sees.</summary>
+	private void SetPlayText(Button? play, string text) {
+		if (_panel == null) return;
+		if (_panel.playText != null) _panel.playText.text = text;
+		var label = play != null ? play.GetComponentInChildren<TMP_Text>(true) : null;
+		if (label != null) label.text = text;
+		if (play == null && !_playTextMissingLogged) {
+			_playTextMissingLogged = true;
+			MPMain.LogWarning("[LobbySync] play button not found at Pages/Gamemode_NewGame_Screen/Tab Selection Hor/Play");
+		}
+	}
+
+	/// <summary>
+	/// Adds the host rules the vanilla settings page does not show: PvP, cheats and binding sync. Each row is a copy of the
+	/// game's own setting row, so it looks the same; the copy keeps only its title, description and toggle.
+	/// </summary>
+	public void BuildRuleRows(UI_GamemodeScreen_Panel panel) {
+		if (!UiOpen || panel == null || panel.settingRoot == null) return;
+		var old = new List<GameObject>();
+		foreach (Transform child in panel.settingRoot) {
+			if (child.name.StartsWith("MP Rule - ", StringComparison.Ordinal)) old.Add(child.gameObject);
+		}
+		foreach (var row in old) DestroyImmediate(row);
+		_ruleToggles.Clear();
+		try {
+			var template = panel.settingRoot.GetComponentInChildren<UI_GamemodeSetting>(true);
+			if (template == null) {
+				MPMain.LogWarning("[LobbySync] no game setting row to copy for the lobby rules");
+				return;
+			}
+			AddRuleRow(panel, template, "PvP", RuleKind.Pvp, "LobbySync.RulePvp", "LobbySync.RulePvpDesc");
+			AddRuleRow(panel, template, "Cheats", RuleKind.Cheats, "LobbySync.RuleCheats", "LobbySync.RuleCheatsDesc");
+			AddRuleRow(panel, template, "BindSync", RuleKind.BindSync, "LobbySync.RuleBindSync", "LobbySync.RuleBindSyncDesc");
+			RefreshRuleRows();
+		} catch (Exception ex) {
+			MPMain.LogError($"[LobbySync] lobby rules: {ex}");
+		}
+	}
+
+	private void AddRuleRow(UI_GamemodeScreen_Panel panel, UI_GamemodeSetting template, string name, RuleKind kind,
+		string titleKey, string descKey) {
+		var row = Instantiate(template.gameObject, panel.settingRoot, false);
+		row.name = "MP Rule - " + name;
+		row.SetActive(true);
+		var setting = row.GetComponent<UI_GamemodeSetting>();
+		if (setting == null) return;
+		var toggle = setting.toggle;
+		var title = setting.titleText;
+		var description = setting.descriptionText;
+		if (setting.lockObject != null) setting.lockObject.SetActive(false);
+		if (setting.unlockHint != null) setting.unlockHint.gameObject.SetActive(false);
+		// the game's setting logic would act on the copy otherwise
+		DestroyImmediate(setting);
+		if (title != null) title.text = Localization.Get(titleKey);
+		if (description != null) description.text = Localization.Get(descKey);
+		if (toggle == null) return;
+		toggle.onValueChanged.RemoveAllListeners();
+		toggle.onValueChanged.AddListener(value => OnRuleToggled(kind, value));
+		toggle.SetIsOnWithoutNotify(false);
+		_ruleToggles[kind] = toggle;
+	}
+
+	/// <summary>Shows the current rule values; clients see the host's values and cannot change them.</summary>
+	private void RefreshRuleRows() {
+		if (_ruleToggles.Count == 0) return;
+		SetRuleToggle(RuleKind.Pvp, TeamRuleManager.GetRule(MPKeys.DEFAULT_TEAM, MPKeys.DEFAULT_TEAM, RuleType.Pvp));
+		SetRuleToggle(RuleKind.Cheats, MPCore.IsAllowCheats);
+		SetRuleToggle(RuleKind.BindSync, CurrentBindSync());
+		foreach (var toggle in _ruleToggles.Values) {
+			if (toggle != null) toggle.interactable = MPSteamworks.IsHost;
+		}
+	}
+
+	private void SetRuleToggle(RuleKind kind, bool value) {
+		if (_ruleToggles.TryGetValue(kind, out var toggle) && toggle != null && toggle.isOn != value)
+			toggle.SetIsOnWithoutNotify(value);
+	}
+
+	/// <summary>The binding sync flag of the run: the host's config, or the value the host published.</summary>
+	private static bool CurrentBindSync() {
+		if (MPSteamworks.IsHost) return MPConfig.BindSync;
+		string raw = MPSteamworks.Instance._currentLobby.GetData(MPKeys.GAMEMODE_JSON);
+		return TryParseData(raw, out var data) && data.needBindSync;
+	}
+
+	/// <summary>A host switch: the same change the console command makes, then the rest of the lobby follows.</summary>
+	private void OnRuleToggled(RuleKind kind, bool value) {
+		if (!UiOpen || !MPSteamworks.IsHost) {
+			RefreshRuleRows();
+			return;
+		}
+		try {
+			switch (kind) {
+				case RuleKind.Pvp:
+					MPCore.Instance.SetPvp(new[] { value.ToString() });
+					break;
+				case RuleKind.Cheats:
+					MPCore.Instance.SetAllowCheatsFromUi(value);
+					break;
+				case RuleKind.BindSync:
+					MPConfig.BindSync = value;
+					PublishHostSettings();
+					break;
+			}
+		} catch (Exception ex) {
+			MPMain.LogError($"[LobbySync] lobby rule {kind}: {ex}");
+		}
+		RefreshRuleRows();
+	}
+
+	#endregion
 
 	private static Button? FindPlayButton(UI_GamemodeScreen_Panel panel) {
 		return panel.transform
@@ -1278,7 +1398,7 @@ public class LobbySync : MonoSingleton<LobbySync> {
 	}
 
 	private void HandleMemberDataChanged(Friend steamId, Dictionary<string, string> data) {
-		if (!UiOpen || data == null || !data.ContainsKey(MPKeys.READY)) return;
+		if (!UiOpen || data == null) return;
 		RefreshAvatars();
 		UpdatePlayButton();
 	}

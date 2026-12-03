@@ -1335,6 +1335,13 @@ public class MPCore : MonoSingleton<MPCore> {
 	/// <summary>
 	/// 设置是否默认队伍间是否允许PVP
 	/// </summary>
+	/// <summary>The host's cheats switch from the lobby page: the same change as the allowcheats command.</summary>
+	public void SetAllowCheatsFromUi(bool enabled) {
+		if (!EnsureHostPrivileges()) return;
+		MPConfig.AllowCheats = IsAllowCheats = enabled;
+		_MPSteamworks.SetLobbyData(MPKeys.ALLOW_CHEATS, enabled.ToString());
+	}
+
 	public void SetPvp(string[] args) {
 		if (!EnsureHostPrivileges()) return;
 		bool enabled = false;
