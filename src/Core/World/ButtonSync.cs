@@ -47,13 +47,14 @@ public static class ButtonSync {
 		&& !IsComputerControl(b);
 
 	/// <summary>
-	/// A key of a computer console: its press starts the desktop, which moves and locks the presser at the seat, so only
-	/// the presser runs it. The console's OS_Manager is in the button's own prop (checked two levels up).
+	/// A key of a computer console: its event starts the desktop (OS_Computer_Interface.ActivateComputer), which moves and
+	/// locks the presser at the seat. Only the presser may run it, so such buttons are not synced.
 	/// </summary>
 	private static bool IsComputerControl(Component b) {
-		var t = b.transform;
-		for (int i = 0; i < 2 && t != null; i++, t = t.parent) {
-			if (t.GetComponentInChildren<OS_Manager>(true) != null) return true;
+		if (b is not CL_Button button || button.activeEvent == null) return false;
+		for (int i = 0; i < button.activeEvent.GetPersistentEventCount(); i++) {
+			var target = button.activeEvent.GetPersistentTarget(i);
+			if (target is OS_Computer_Interface || target is OS_Manager) return true;
 		}
 		return false;
 	}
