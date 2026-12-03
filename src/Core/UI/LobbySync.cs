@@ -897,8 +897,8 @@ public class LobbySync : MonoSingleton<LobbySync> {
 		var badgeRect = (RectTransform)badge.transform;
 		badgeRect.anchorMin = Vector2.zero;
 		badgeRect.anchorMax = Vector2.one;
-		badgeRect.offsetMin = new Vector2(6f, 4f);
-		badgeRect.offsetMax = new Vector2(-4f, -4f);
+		badgeRect.offsetMin = new Vector2(5f, 4f);   // equal left and right inset
+		badgeRect.offsetMax = new Vector2(-5f, -4f);
 		badge.outlineWidth = 0.15f;
 		badge.fontStyle = FontStyles.Bold;
 		badge.outlineColor = Color.black;
