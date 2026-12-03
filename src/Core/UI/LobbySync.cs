@@ -871,8 +871,9 @@ public class LobbySync : MonoSingleton<LobbySync> {
 		var frameGo = new GameObject("Frame", typeof(RectTransform), typeof(Image), typeof(Button));
 		frameGo.transform.SetParent(go.transform, false);
 		var frameRect = (RectTransform)frameGo.transform;
-		frameRect.anchorMin = frameRect.anchorMax = new Vector2(0.5f, 1f);
-		frameRect.pivot = new Vector2(0.5f, 1f);
+		// avatar sits in the card's top-left corner: the left margin then equals the top margin (16 px)
+		frameRect.anchorMin = frameRect.anchorMax = new Vector2(0f, 1f);
+		frameRect.pivot = new Vector2(0f, 1f);
 		frameRect.anchoredPosition = Vector2.zero;
 		frameRect.sizeDelta = new Vector2(AVATAR_PX, AVATAR_PX);
 		var frame = frameGo.GetComponent<Image>();
@@ -903,13 +904,13 @@ public class LobbySync : MonoSingleton<LobbySync> {
 		badge.fontStyle = FontStyles.Bold;
 		badge.outlineColor = Color.black;
 
-		var name = NewText("Name", go.transform, font, 15.3f, Color.white, TextAlignmentOptions.Top);
+		var name = NewText("Name", go.transform, font, 15.3f, Color.white, TextAlignmentOptions.TopLeft);
 		PlaceBelow((RectTransform)name.transform, AVATAR_PX + 2f, 24f);
 		name.text = friend.Name;
 		name.enableWordWrapping = false;
 		name.overflowMode = TextOverflowModes.Overflow; // Ellipsis hid the line: the rect was shorter than the line height
 
-		var status = NewText("Status", go.transform, font, 12.75f, Color.white, TextAlignmentOptions.Top);
+		var status = NewText("Status", go.transform, font, 12.75f, Color.white, TextAlignmentOptions.TopLeft);
 		PlaceBelow((RectTransform)status.transform, AVATAR_PX + 26f, 16f);
 
 		return go;
