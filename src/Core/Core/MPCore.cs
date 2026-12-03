@@ -148,6 +148,7 @@ public class MPCore : MonoSingleton<MPCore> {
 	}
 
 	void Start() {
+		_ = WKMPMod.UI.ChatUI.Instance;
 		// 订阅场景切换
 		SceneManager.sceneLoaded += OnSceneLoaded;
 

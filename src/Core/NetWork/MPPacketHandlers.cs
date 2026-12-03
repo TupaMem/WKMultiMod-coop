@@ -84,6 +84,17 @@ public class MPPacketHandlers {
 	}
 
 	/// <summary>
+	/// A chat line from another player: the name and the text. Our own lines are shown when they are sent.
+	/// </summary>
+	[MPPacketHandler(PacketType.Chat)]
+	private static void HandleChat(IDType senderId, DataReader reader) {
+		string name = reader.GetString();
+		string text = reader.GetString();
+		if (senderId == MPSteamworks.UserSteamId) return;
+		WKMPMod.UI.ChatUI.Instance.Receive(name, text);
+	}
+
+	/// <summary>
 	/// 主机/客户端接收WorldStateSync: 世界状态同步
 	/// </summary>
 	[MPPacketHandler(PacketType.WorldStateSync)]
