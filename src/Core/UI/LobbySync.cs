@@ -889,7 +889,7 @@ public class LobbySync : MonoSingleton<LobbySync> {
 		pictureRect.offsetMin = new Vector2(2f, 2f);   // border width (was 4)
 		pictureRect.offsetMax = new Vector2(-2f, -2f);
 		var picture = pictureGo.GetComponent<Image>();
-		picture.preserveAspect = true;
+		picture.preserveAspect = false; // the picture fills the frame exactly: equal 2 px border on all sides
 		picture.color = new Color(0.12f, 0.12f, 0.12f, 1f);
 		StartCoroutine(LoadAvatar(friend, picture));
 
