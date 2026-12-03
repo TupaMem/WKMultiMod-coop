@@ -3,6 +3,7 @@ using Steamworks.Data;
 using System;
 using System.Collections.Generic;
 using System.Reflection;
+using System.Linq;
 using System.Reflection.Emit;
 using UnityEngine;
 using UnityEngine.Events;
@@ -104,10 +105,18 @@ public static class Patch_SequenceSync_Progress {
 /// <summary>The step's random choices use the shared stream, and its step events go through the silence check.</summary>
 [HarmonyPatch]
 public static class Patch_SequenceSync_Animation {
+	// Animation is a local function of Progress: its state machine is compiled as "<<Progress>g__Animation|N>d", nested
+	// under a closure class, so it is searched for in the whole assembly
 	private static IEnumerable<MethodBase> TargetMethods() {
-		foreach (var nested in typeof(Sequence_Core_Eraser).GetNestedTypes(BindingFlags.NonPublic | BindingFlags.Public)) {
-			if (!nested.Name.Contains("Animation")) continue;
-			var move = nested.GetMethod("MoveNext", BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.Instance);
+		Type[] types;
+		try {
+			types = typeof(Sequence_Core_Eraser).Assembly.GetTypes();
+		} catch (ReflectionTypeLoadException ex) {
+			types = ex.Types.Where(t => t != null).ToArray();
+		}
+		foreach (var type in types) {
+			if (!type.Name.Contains("g__Animation") || !(type.FullName ?? "").Contains("Sequence_Core_Eraser")) continue;
+			var move = type.GetMethod("MoveNext", BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.Instance);
 			if (move != null) yield return move;
 		}
 	}

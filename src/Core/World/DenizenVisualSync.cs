@@ -41,7 +41,7 @@ public class DenizenVisualSync : Singleton<DenizenVisualSync>, ISyncModule {
 	private static readonly AccessTools.FieldRef<Barnacle_Tongue_Basic, float> SlackRef = AccessTools.FieldRefAccess<Barnacle_Tongue_Basic, float>("tongueSlack");
 	private static readonly AccessTools.FieldRef<Barnacle_Tongue_Basic, Transform> VisualRef = AccessTools.FieldRefAccess<Barnacle_Tongue_Basic, Transform>("visualObject");
 	private static readonly AccessTools.FieldRef<Barnacle_Tongue_Basic, Material> MaterialRef = AccessTools.FieldRefAccess<Barnacle_Tongue_Basic, Material>("tongueMaterial");
-	private static readonly AccessTools.FieldRef<Denizen, bool> EatingRef = AccessTools.FieldRefAccess<Denizen, bool>("eating");
+	private static readonly AccessTools.FieldRef<DEN_Barnacle, bool> EatingRef = AccessTools.FieldRefAccess<DEN_Barnacle, bool>("eating");
 	private static readonly AccessTools.FieldRef<DEN_Turret, float> ShootTimeRef = AccessTools.FieldRefAccess<DEN_Turret, float>("shootTime");
 	private static readonly AccessTools.FieldRef<DEN_Turret, float> SpreadRef = AccessTools.FieldRefAccess<DEN_Turret, float>("spreadMult");
 	private static readonly AccessTools.FieldRef<DEN_Turret, bool> KnockedOverRef = AccessTools.FieldRefAccess<DEN_Turret, bool>("knockedOver");
