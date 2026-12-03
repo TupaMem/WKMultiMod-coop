@@ -382,6 +382,12 @@ public class ProjectileSyncModule : Singleton<ProjectileSyncModule>, ISyncModule
 				break;
 			case nameof(Projectile):
 			default:
+				// plain projectiles (flare, rebar, bullets) fly by their own physics on the remote side; the owner's
+				// position snapshots keep that flight on the owner's path (the same channel homing rockets use)
+				if (!projectile.TryGetComponent<NetworkedProjectile>(out var plainIdentity))
+					plainIdentity = projectile.gameObject.AddComponent<NetworkedProjectile>();
+				plainIdentity.InitializeLocal();
+				_snapshotProjectile.Add(plainIdentity);
 				BroadcastInitialize(projectile);
 				break;
 		}
@@ -616,7 +622,8 @@ public class ProjectileSyncModule : Singleton<ProjectileSyncModule>, ISyncModule
 			_remoteProjectileDic[key] = projectile;
 
 			// 特化处理
-			if (projectile is Projectile_ReturnRebar or Projectile_Boomerang or Projectile_Homing) {
+			{
+				// every remote projectile gets the snapshot channel, not only the special ones
 				var identity = projectile.gameObject.AddComponent<NetworkedProjectile>();
 				if (!identity.InitializeRemote(senderId, data.uniqueId)) {
 					_remoteProjectile.Remove(projectile);
