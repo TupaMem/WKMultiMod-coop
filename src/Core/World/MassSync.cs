@@ -487,13 +487,19 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 			}
 			if (kind == KIND_PROGRESS) {
 				if (senderId == MPSteamworks.UserSteamId) return;
+				// same order as SendProgress: the flags byte is written last
+				int ordinal = reader.GetInt();
+				float travel = reader.GetFloat();
+				float resist = reader.GetFloat();
+				float speedMult = reader.GetFloat();
+				float slow = reader.GetFloat();
 				byte flags = reader.GetByte();
 				_progress[senderId] = new Progress {
-					Ordinal = reader.GetInt(),
-					Travel = reader.GetFloat(),
-					Resist = reader.GetFloat(),
-					SpeedMult = reader.GetFloat(),
-					Slow = reader.GetFloat(),
+					Ordinal = ordinal,
+					Travel = travel,
+					Resist = resist,
+					SpeedMult = speedMult,
+					Slow = slow,
 					Separate = (flags & PROGRESS_SEPARATE) != 0,
 					Phantom = (flags & PROGRESS_PHANTOM) != 0,
 					Chamber = (flags & PROGRESS_CHAMBER) != 0,
