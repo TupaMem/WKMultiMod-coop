@@ -475,6 +475,9 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 				case DenizenVisualSync.KIND_TURRET_SHOT:
 					DenizenVisualSync.Instance.HandlePacket(senderId, kind, reader);
 					return;
+				case BodySizeSync.KIND_BODY_SIZE:
+					BodySizeSync.Instance.HandlePacket(senderId, reader);
+					return;
 				case KIND_STATE:
 				case KIND_PROGRESS:
 				case KIND_EVENT:

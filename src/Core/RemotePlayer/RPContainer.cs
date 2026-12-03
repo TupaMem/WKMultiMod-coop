@@ -23,6 +23,7 @@ public class RPContainer {
 
 	public const float PLAYER_CHARACTER_CONTROLLER_HEIGHT = 2.25f;// 玩家本体胶囊高度
 	public const float PLAYER_CHARACTER_CONTROLLER_RADIUS = 0.45f;// 玩家本体胶囊半径
+	public const float STANDING_HEIGHT = 1.5f;// 站立时本体高度 (ENT_Player.standingHeight)
 
 	#endregion
 
@@ -80,6 +81,9 @@ public class RPContainer {
 
 	// 标记模型是否已经就绪(Initialize 成功)
 	public bool IsModelReady { get; private set; } = false;
+
+	// the model's own container: its capsules are the body, it moves down when the body crouches
+	private Transform _modelContainer;
 
 	#region[RAII函数]
 
@@ -249,12 +253,21 @@ public class RPContainer {
 		}
 	}
 
-	private void ApplyScale(float height, float radius) {
-		PlayerObject.transform.localScale = new Vector3(
-			radius / PLAYER_CHARACTER_CONTROLLER_RADIUS,
-			height / PLAYER_CHARACTER_CONTROLLER_HEIGHT,
-			radius / PLAYER_CHARACTER_CONTROLLER_RADIUS
-		);
+	/// <summary>The local body (BodySizeSync): height, radius and the centre of the body, in world units.</summary>
+	public void ApplyBodySize(float height, float radius, float centerY) {
+		if (!IsModelReady || PlayerObject == null) return;
+		ApplyScale(height, radius, centerY);
+	}
+
+	private void ApplyScale(float height, float radius, float centerY) {
+		float sx = radius / PLAYER_CHARACTER_CONTROLLER_RADIUS;
+		float sy = height / PLAYER_CHARACTER_CONTROLLER_HEIGHT;
+		PlayerObject.transform.localScale = new Vector3(sx, sy, sx);
+		// the capsules span the whole body; the container is moved so that they are centred where the body's centre is
+		if (_modelContainer != null && sy > 0f) {
+			var p = _modelContainer.localPosition;
+			_modelContainer.localPosition = new Vector3(p.x, centerY / sy, p.z);
+		}
 	}
 
 	private void ApplyName(string name) {
@@ -281,6 +294,18 @@ public class RPContainer {
 		_remoteTag = instance.GetComponentInChildren<RemoteTag>();
 		_objectTaggers = instance.GetComponentsInChildren<ObjectTagger>();
 		_colliders = instance.GetComponentsInChildren<Collider>();
+
+		// the body capsules (solid and trigger) take the body's base size; ApplyScale sets the real size
+		_modelContainer = instance.transform.Find("ModelContainer");
+		if (_modelContainer != null) {
+			foreach (var capsule in _modelContainer.GetComponentsInChildren<CapsuleCollider>(true)) {
+				if (capsule.name != "Capsule") continue;
+				capsule.center = Vector3.zero;
+				capsule.radius = PLAYER_CHARACTER_CONTROLLER_RADIUS;
+				capsule.height = PLAYER_CHARACTER_CONTROLLER_HEIGHT;
+			}
+		}
+		ApplyScale(STANDING_HEIGHT, 0.3f, 0f);
 
 		// 处理左右手:获取所有 RemoteHand,然后通过内部字段区分
 		RemoteHand[] hands = instance.GetComponentsInChildren<RemoteHand>();
@@ -354,7 +379,7 @@ public class RPContainer {
 			if (args.Length >= 2 && IsModelReady
 				&& float.TryParse(args[0], out var height)
 				&& float.TryParse(args[1], out var radius))
-				ApplyScale(height, radius);
+				ApplyScale(height, radius, (height - STANDING_HEIGHT) * 0.5f);
 		}
 		ExtraPlayerData = extraPlayerData;
 		// 员工ID标签赋予
