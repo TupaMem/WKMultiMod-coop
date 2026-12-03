@@ -370,7 +370,8 @@ public class SeedSplit : Singleton<SeedSplit>, ISyncModule {
 	/// </summary>
 	public static int ExtraEnemyCount(Component owner) {
 		if (!Active || owner == null) return 0;
-		float mult = Mathf.Max(1f, RunPlayers / 2f);
+		// enemies multiply by the players on the spawner's own route, not the whole lobby
+		float mult = Mathf.Max(1f, RouteCount(owner) / 2f);
 		int extra = Mathf.FloorToInt(mult) - 1;
 		float frac = mult - Mathf.Floor(mult);
 		if (frac > 0.0001f) {
@@ -383,6 +384,18 @@ public class SeedSplit : Singleton<SeedSplit>, ISyncModule {
 			}
 		}
 		return Mathf.Max(0, extra);
+	}
+
+	/// <summary>Players in the run on the same route as the spawner (main route or the spawner's shortcut); at least 1.</summary>
+	public static int RouteCount(Component owner) {
+		bool shortcut = IsShortcutLevel(owner.GetComponentInParent<M_Level>(true));
+		int n = 0;
+		foreach (var id in MPSteamworks.Instance.MemberIDs) {
+			if (GhostSync.IsOutOfRun(id)) continue;
+			bool onShortcut = id == MPSteamworks.UserSteamId ? MassSync.LocalOwnership : MassSync.Instance.IsSeparate(id);
+			if (onShortcut == shortcut) n++;
+		}
+		return Mathf.Max(1, n);
 	}
 
 	public static bool IsEnemyPrefab(GameObject? prefab) {

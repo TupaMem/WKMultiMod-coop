@@ -1743,7 +1743,8 @@ public class EnemySyncModule : Singleton<EnemySyncModule>, ISyncModule {
 	private bool IsSyncableEnemy(GameEntity entity) {
 		if (entity == null || entity.gameObject == null) return false;
 		// 排除玩家 远程实体(远程玩家) MASS 蟑螂 可拖拽物品
-		if (entity is ENT_Player or RemotePlayer or DEN_DeathFloor or DEN_Roach or CL_Prop) return false;
+		// roaches are synced too (their wander is random per machine, so only the owner's state keeps them together)
+		if (entity is ENT_Player or RemotePlayer or DEN_DeathFloor or CL_Prop) return false;
 		// 已经有网络标签
 		if (entity.GetComponent<NetworkedGameEntity>() != null) return true;
 		// 排除物品
