@@ -28,6 +28,12 @@ public class RootTransformSyncFeature : IStateSyncFeature, IFrameUpdateFeature {
 	private const float RotationEpsilonDegrees = 1.0f;
 	private const float HealthEpsilon = 0.01f;
 
+	// heartbeat: an idle entity still sends its state this often. It must stay below the takeover timeout of the
+	// receiving side (NetworkedGameEntity.TIMEOUT_DURATION = 2 s), or the receiver drops the takeover, its own AI runs
+	// there, and the next packet pulls the entity back (a teleport). Time.time stops while the owner is paused.
+	private const float HEARTBEAT_INTERVAL = 1f;
+	private float _lastSendTime = float.NegativeInfinity;
+
 	#endregion
 
 	public RootTransformSyncFeature(NetworkedGameEntity netEntity) {
@@ -63,10 +69,12 @@ public class RootTransformSyncFeature : IStateSyncFeature, IFrameUpdateFeature {
 			return (_transform.position - _lastPosition).sqrMagnitude > PositionEpsilonSqr
 				|| Quaternion.Angle(_transform.rotation, _lastRotation) > RotationEpsilonDegrees
 				|| float.IsNaN(currentHp) != float.IsNaN(_lastHealth)
-				|| (!float.IsNaN(currentHp) && Mathf.Abs(currentHp - _lastHealth) > HealthEpsilon);
+				|| (!float.IsNaN(currentHp) && Mathf.Abs(currentHp - _lastHealth) > HealthEpsilon)
+				|| Time.time - _lastSendTime > HEARTBEAT_INTERVAL;
 		}
 	}
 	public void WriteState(DataWriter writer) {
+		_lastSendTime = Time.time;
 		_lastPosition = _transform.position;
 		_lastRotation = _transform.rotation;
 		_lastHealth = _entity != null ? _entity.health : float.NaN;
