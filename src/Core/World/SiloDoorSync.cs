@@ -229,9 +229,13 @@ public class SiloDoorSync : Singleton<SiloDoorSync>, ISyncModule {
 				if (theirs > doorLevel) continue;
 				return false;
 			}
-			// no model yet (still loading): its position is unknown, so it must not block the door forever
+			// no model yet (still loading): it has not passed the door, unless its progress says it is past it.
+			// (It used to be skipped here, so a player who had not loaded yet let the door close.)
 			if (!remote.TryGetValue(id, out var container) || container == null
-				|| !container.IsModelReady || container.PlayerObject == null) continue;
+				|| !container.IsModelReady || container.PlayerObject == null) {
+				if (doorLevel >= 0 && MassSync.Instance.TryGetOrdinal(id, out int ahead) && ahead > doorLevel) continue;
+				return false;
+			}
 			// a player already above the door passed it in another way (shortcut merge, teleport) and must not block
 			if (container.PlayerObject.transform.position.y > doorY + PASSED_MARGIN) continue;
 			return false;
