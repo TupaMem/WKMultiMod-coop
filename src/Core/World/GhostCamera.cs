@@ -1,7 +1,9 @@
+using HarmonyLib;
 ﻿using System;
 using System.Collections.Generic;
 using UnityEngine;
 using WKMPMod.Core;
+using WKMPMod.NetWork;
 using WKMPMod.RemotePlayers;
 
 namespace WKMPMod.World;
@@ -218,6 +220,29 @@ public class GhostCamera : MonoBehaviour {
 			if (_targets.Count > 0 && !_targets.Contains(_lastTarget)) _lastTarget = 0;
 		} catch (Exception ex) {
 			MPMain.LogError($"[GhostSync] ghost targets: {ex}");
+		}
+	}
+}
+
+/// <summary>Diagnostics: who starts and ends a computer camera takeover, and in what state the local player is.</summary>
+[HarmonyPatch(typeof(UT_CameraTakeover), nameof(UT_CameraTakeover.TakeoverCamera))]
+public static class Patch_CameraTakeover_Begin {
+	private static void Postfix(UT_CameraTakeover __instance) {
+		try {
+			MPMain.LogInfo($"[CameraTakeover] begin on {__instance.transform.root.name}/{__instance.name} {GhostSync.HandsState(ENT_Player.GetPlayer())} ghost={GhostSync.IsGhost(MPSteamworks.UserSteamId)}");
+		} catch (Exception ex) {
+			MPMain.LogError($"[CameraTakeover] begin log: {ex.Message}");
+		}
+	}
+}
+
+[HarmonyPatch(typeof(UT_CameraTakeover), nameof(UT_CameraTakeover.EndTakeover))]
+public static class Patch_CameraTakeover_End {
+	private static void Postfix(UT_CameraTakeover __instance) {
+		try {
+			MPMain.LogInfo($"[CameraTakeover] end on {__instance.transform.root.name}/{__instance.name} ghost={GhostSync.IsGhost(MPSteamworks.UserSteamId)}");
+		} catch (Exception ex) {
+			MPMain.LogError($"[CameraTakeover] end log: {ex.Message}");
 		}
 	}
 }
