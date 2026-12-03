@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
 """Build release archives from a compiled build.
 
-Usage: python3 tools/package.py [BUILD_DIR] [OUT_DIR] [--formats full,r2modman]
+Usage: python3 tools/package.py [BUILD_DIR] [OUT_DIR] [--formats r2modman,full]
   BUILD_DIR: folder with WKMultiPlayerMod.dll, WKMultiPlayerMod.Shared.dll, texts_*.json (default bin/Release)
   OUT_DIR:   where the zips go (default dist)
-Produces:
-  WKMultiMod-coop-<ver>-full.zip      game folder package (BepInEx + plugin), nothing else to download
+Produces (default, release format):
+  WKMultiMod-coop-<ver>.zip           r2modman / Thunderstore package, the only release asset
+Optional with --formats full:
+  WKMultiMod-coop-<ver>-full.zip      game folder package (BepInEx + plugin)
 """
 import json, os, re, sys, zipfile
 
-FORMATS = {"full", "r2modman"}
+FORMATS = {"r2modman"}
 if "--formats" in sys.argv:
     i = sys.argv.index("--formats")
     FORMATS = set(sys.argv[i + 1].split(","))
@@ -49,7 +51,7 @@ if "full" in FORMATS:
       z.write(os.path.join(PKG, "INSTALL.txt"), "INSTALL-WKMultiMod-coop.txt")
 
 # r2modman / Thunderstore layout: manifest.json and the plugin files at the archive root
-r2 = os.path.join(OUT, f"WKMultiMod-coop-{version}-r2modman.zip")
+r2 = os.path.join(OUT, f"WKMultiMod-coop-{version}.zip")
 if "r2modman" in FORMATS:
     with zipfile.ZipFile(r2, "w", zipfile.ZIP_DEFLATED) as z:
         z.write(os.path.join(PKG, "manifest.json"), "manifest.json")
