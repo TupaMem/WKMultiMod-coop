@@ -341,12 +341,6 @@ public class LobbySync : MonoSingleton<LobbySync> {
 		RefreshAvatars();
 	}
 
-	/// <summary>Every client confirmed readiness (a solo host passes trivially).</summary>
-	private bool AllClientsReady() {
-		var (ready, total) = ClientReadyCount();
-		return ready == total;
-	}
-
 	private (int ready, int total) ClientReadyCount() {
 		int ready = 0, total = 0;
 		foreach (var member in MPSteamworks.Instance.Members) {
@@ -362,14 +356,22 @@ public class LobbySync : MonoSingleton<LobbySync> {
 	/// When every client is ready the button reads READY: the press confirms the host and starts the run.
 	/// </summary>
 	private void HostPressed() {
-		if (!AllClientsReady()) {
-			MPSteamworks.Instance.SetMemberData(MPKeys.READY, "0");
+		var (ready, total) = ClientReadyCount();
+		if (total > 0 && ready != total) return;   // others are not ready yet: the button is grey
+		if (total > 0 && !IsReady(MPSteamworks.UserSteamId)) {
+			// READY step: the host confirms itself like every player does
+			MPSteamworks.Instance.SetMemberData(MPKeys.READY, "1");
 			UpdatePlayButton();
 			RefreshAvatars();
 			return;
 		}
-		MPSteamworks.Instance.SetMemberData(MPKeys.READY, "1");
-		HostStartRun();
+		HostStartRun();                             // PLAY step (or alone in the lobby)
+	}
+
+	/// <summary>Everybody else is ready and, when there are others, the host has confirmed too.</summary>
+	private bool CanStartRun() {
+		var (ready, total) = ClientReadyCount();
+		return ready == total && (total == 0 || IsReady(MPSteamworks.UserSteamId));
 	}
 
 	private (int ready, int total) ReadyCount() {
@@ -383,7 +385,7 @@ public class LobbySync : MonoSingleton<LobbySync> {
 	}
 
 	private void HostStartRun() {
-		if (!MPSteamworks.IsHost || !InLobbyPhase || !AllClientsReady()) return;
+		if (!MPSteamworks.IsHost || !InLobbyPhase || !CanStartRun()) return;
 
 		var mode = _panel?.GetGamemode() ?? _mode;
 		if (mode == null) return;
@@ -580,43 +582,76 @@ public class LobbySync : MonoSingleton<LobbySync> {
 		var play = FindPlayButton(_panel);
 		if (_lateJoin) {
 			_panel.playText.text = Localization.Get("LobbySync.JoinRun");
-			SetPlayActive(play, true);
+			SetPlayLook(play, PlayLook.Normal);
 		} else if (MPSteamworks.IsHost) {
-			var (ready, total) = ClientReadyCount();
-			bool all = ready == total;
-			_panel.playText.text = all
-				? Localization.Get("LobbySync.Ready")
-				: Localization.Get("LobbySync.PlayersNotReady", ready, total);
-			SetPlayActive(play, all);
+			UpdateHostButton(play);
 		} else {
 			bool self = IsReady(MPSteamworks.UserSteamId);
 			_panel.playText.text = self
 				? Localization.Get("LobbySync.CancelReady")
 				: Localization.Get("LobbySync.Ready");
-			SetPlayActive(play, true);
+			SetPlayLook(play, self ? PlayLook.Ready : PlayLook.Normal);
+		}
+	}
+
+	/// <summary>
+	/// Host button: grey "PLAYERS NOT READY (ready/total)" while someone is not ready (the count includes the host);
+	/// highlighted READY once everybody else is ready; highlighted PLAY once the host is ready too. Alone, PLAY at once.
+	/// A host that confirmed readiness loses it again when a player un-readies.
+	/// </summary>
+	private void UpdateHostButton(Button? play) {
+		var (othersReady, othersTotal) = ClientReadyCount();
+		bool othersAll = othersReady == othersTotal;
+		bool self = IsReady(MPSteamworks.UserSteamId);
+		if (!othersAll && self) {
+			MPSteamworks.Instance.SetMemberData(MPKeys.READY, "0");
+			self = false;
+		}
+		if (othersTotal == 0) {
+			_panel!.playText.text = Localization.Get("LobbySync.Play");
+			SetPlayLook(play, PlayLook.Attention);
+		} else if (!othersAll) {
+			var (ready, total) = ReadyCount();
+			_panel!.playText.text = Localization.Get("LobbySync.PlayersNotReady", ready, total);
+			SetPlayLook(play, PlayLook.Dimmed);
+		} else if (!self) {
+			_panel!.playText.text = Localization.Get("LobbySync.Ready");
+			SetPlayLook(play, PlayLook.Attention);
+		} else {
+			_panel!.playText.text = Localization.Get("LobbySync.Play");
+			SetPlayLook(play, PlayLook.Attention);
 		}
 	}
 
 	private Color? _playImageColor;
 	private Color? _playTextColor;
 
-	/// <summary>
-	/// Active keeps the original colours; inactive is greyed out. The button stays clickable: for the host a press
-	/// on the grey button removes its readiness.
-	/// </summary>
-	private void SetPlayActive(Button? play, bool active) {
+	private enum PlayLook {
+		Dimmed,     // waiting for the others: grey
+		Normal,     // an action is available
+		Attention,  // the host can act now: warm highlight
+		Ready,      // the player is ready: green
+	}
+
+	/// <summary>The button stays clickable in every state; only its colours tell what a press does.</summary>
+	private void SetPlayLook(Button? play, PlayLook look) {
 		if (play != null) play.interactable = true;
 		var image = play != null ? play.targetGraphic as Image : null;
 		if (image != null) {
 			_playImageColor ??= image.color;
 			var c = _playImageColor.Value;
-			image.color = active ? c : new Color(c.r * 0.35f, c.g * 0.35f, c.b * 0.35f, c.a);
+			image.color = look switch {
+				PlayLook.Dimmed => new Color(c.r * 0.35f, c.g * 0.35f, c.b * 0.35f, c.a),
+				PlayLook.Attention => Color.Lerp(c, new Color(1f, 0.82f, 0.3f, c.a), 0.55f),
+				PlayLook.Ready => Color.Lerp(c, new Color(0.4f, 1f, 0.5f, c.a), 0.55f),
+				_ => c,
+			};
 		}
 		var text = _panel?.playText;
 		if (text != null) {
 			_playTextColor ??= text.color;
 			var c = _playTextColor.Value;
-			text.color = active ? c : new Color(0.45f, 0.45f, 0.45f, c.a);
+			text.color = look == PlayLook.Dimmed ? new Color(0.45f, 0.45f, 0.45f, c.a) : c;
 		}
 	}
 
@@ -833,7 +868,9 @@ public class LobbySync : MonoSingleton<LobbySync> {
 			var status = card.transform.Find("Status")?.GetComponent<TMP_Text>();
 			if (status != null) {
 				status.text = Localization.Get(ready ? "LobbySync.StatusReady" : "LobbySync.StatusNotReady");
-				status.color = ready ? new Color(0.35f, 0.95f, 0.45f, 1f) : new Color(1f, 0.45f, 0.4f, 1f);
+				status.color = Color.white;
+				var band = status.GetComponent<Image>();
+				if (band != null) band.color = ready ? new Color(0.16f, 0.5f, 0.24f, 0.95f) : new Color(0.5f, 0.16f, 0.14f, 0.95f);
 			}
 
 			var badge = card.transform.Find("Frame/Badge")?.GetComponent<TMP_Text>();
@@ -910,7 +947,10 @@ public class LobbySync : MonoSingleton<LobbySync> {
 		name.enableWordWrapping = false;
 		name.overflowMode = TextOverflowModes.Overflow; // Ellipsis hid the line: the rect was shorter than the line height
 
-		var status = NewText("Status", go.transform, font, 12.75f, Color.white, TextAlignmentOptions.TopLeft);
+		var status = NewText("Status", go.transform, font, 12.75f, Color.white, TextAlignmentOptions.Center);
+		status.fontStyle = FontStyles.Bold;
+		var band = status.gameObject.AddComponent<Image>();
+		band.raycastTarget = false;
 		PlaceBelow((RectTransform)status.transform, AVATAR_PX + 26f, 16f);
 
 		return go;
