@@ -183,7 +183,11 @@ public class DenizenVisualSync : Singleton<DenizenVisualSync>, ISyncModule {
 
 	/// <summary>A tongue of a remote barnacle: its visuals follow the owner's state. Returns true if it was handled.</summary>
 	internal bool FollowTongue(Barnacle_Tongue_Basic tongue) {
-		if (!_tongueOwner.TryGetValue(tongue, out var map)) return false;
+		if (!_tongueOwner.TryGetValue(tongue, out var map)) {
+			// a tongue not mapped yet (the barnacle appeared since the last refresh): hold still rather than run the owner's AI here
+			var unmapped = tongue.tongue != null ? tongue.tongue.GetComponentInParent<DEN_Barnacle>() : null;
+			return unmapped != null && IsRemote(unmapped);
+		}
 		if (!_barnacles.TryGetValue(map.barnacle, out var barnacle) || barnacle == null || !IsRemote(barnacle)) return false;
 		if (!_barnacleViews.TryGetValue(map.barnacle, out var view) || map.index >= view.Tongues.Length) return true;
 		var target = view.Tongues[map.index];
