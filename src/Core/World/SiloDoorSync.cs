@@ -107,7 +107,13 @@ public class SiloDoorSync : Singleton<SiloDoorSync>, ISyncModule {
 				Instance.BeginPhantom(zone);
 				return true; // run the original SetSpeed(3) on the local phantom mass
 			}
-			if (zone.name != CLOSE_TRIGGER) return true;
+			if (zone.name != CLOSE_TRIGGER) {
+				// any zone whose only action closes a UT_Door: the same rule as the silo door (closes after the last living player)
+				if (!IsDoorCloseZone(zone)) return true;
+				if (!local || player.IsDead()) return false;
+				Instance.ReportCrossing(zone);
+				return false;
+			}
 			// SiloDoor variants and Door_Silo_Large: a "Close Trigger" under an animated door
 			if (zone.transform.parent == null || zone.transform.parent.GetComponent<UT_SimpleAnimatorController>() == null) return true;
 			// a remote model or a ghost must not close this client's door
@@ -273,11 +279,29 @@ public class SiloDoorSync : Singleton<SiloDoorSync>, ISyncModule {
 
 	private static void CloseLocal(ulong key) {
 		foreach (var trigger in UnityEngine.Object.FindObjectsOfType<UT_TriggerZone>(true)) {
-			if (trigger == null || trigger.name != CLOSE_TRIGGER || trigger.transform.parent == null) continue;
+			if (trigger == null) continue;
 			if (MPUtil.Hash64(MPUtil.BuildFullPath(trigger.transform)) != key) continue;
-			// the original close animation; its close-end event enables the failure trigger below
-			trigger.transform.parent.GetComponent<UT_SimpleAnimatorController>()?.SetAnimatorBool("close:true");
+			if (trigger.name == CLOSE_TRIGGER) {
+				if (trigger.transform.parent == null) continue;
+				// the original close animation; its close-end event enables the failure trigger below
+				trigger.transform.parent.GetComponent<UT_SimpleAnimatorController>()?.SetAnimatorBool("close:true");
+			} else if (IsDoorCloseZone(trigger)) {
+				// generic zone: the door's own close, idempotent when the door is already shut
+				for (int i = 0; i < trigger.onEnter.GetPersistentEventCount(); i++) {
+					if (trigger.onEnter.GetPersistentTarget(i) is UT_Door door) door.Close();
+				}
+			}
 		}
+	}
+
+	/// <summary>True if the zone's only onEnter action is UT_Door.Close.</summary>
+	private static bool IsDoorCloseZone(UT_TriggerZone zone) {
+		var ev = zone.onEnter;
+		if (ev == null || ev.GetPersistentEventCount() == 0) return false;
+		for (int i = 0; i < ev.GetPersistentEventCount(); i++) {
+			if (ev.GetPersistentTarget(i) is not UT_Door || ev.GetPersistentMethodName(i) != nameof(UT_Door.Close)) return false;
+		}
+		return true;
 	}
 
 	#endregion
