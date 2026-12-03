@@ -886,8 +886,8 @@ public class LobbySync : MonoSingleton<LobbySync> {
 		var pictureRect = (RectTransform)pictureGo.transform;
 		pictureRect.anchorMin = Vector2.zero;
 		pictureRect.anchorMax = Vector2.one;
-		pictureRect.offsetMin = new Vector2(4f, 4f);
-		pictureRect.offsetMax = new Vector2(-4f, -4f);
+		pictureRect.offsetMin = new Vector2(2f, 2f);   // border width (was 4)
+		pictureRect.offsetMax = new Vector2(-2f, -2f);
 		var picture = pictureGo.GetComponent<Image>();
 		picture.preserveAspect = true;
 		picture.color = new Color(0.12f, 0.12f, 0.12f, 1f);
