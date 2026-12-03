@@ -35,6 +35,8 @@ public static class SequenceSync {
 		AccessTools.FieldRefAccess<Sequence_Core_Eraser, int>("currentProgress");
 
 	internal static ulong KeyOf(Component c) => MPUtil.Hash64(MPUtil.BuildFullPath(c.transform));
+	// packet handlers find sequences here: a scene search per packet would stall the frame
+	private static readonly SyncIndex<Sequence_Core_Eraser> _sequences = new(s => KeyOf(s));
 
 	internal static int IndexOf(Sequence_Core_Eraser seq) => CurrentProgress(seq);
 
@@ -66,16 +68,13 @@ public static class SequenceSync {
 	public static void HandlePacket(DataReader reader) {
 		ulong key = reader.GetULong();
 		int index = reader.GetInt();
-		foreach (var seq in UnityEngine.Object.FindObjectsOfType<Sequence_Core_Eraser>(true)) {
-			if (KeyOf(seq) != key) continue;
-			SetIndex(seq, index - 1);
-			RemoteRun = true;
-			try {
-				seq.Progress();
-			} finally {
-				RemoteRun = false;
-			}
-			return;
+		if (!_sequences.TryGet(key, out var seq)) return;
+		SetIndex(seq, index - 1);
+		RemoteRun = true;
+		try {
+			seq.Progress();
+		} finally {
+			RemoteRun = false;
 		}
 	}
 }

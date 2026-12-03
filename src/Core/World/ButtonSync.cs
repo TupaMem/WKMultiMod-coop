@@ -21,6 +21,9 @@ public static class ButtonSync {
 	public const byte KIND_PRESS = 17;
 	public const byte KIND_HOLD_DONE = 18;
 
+	// packet handlers find buttons here: a scene search per packet would stall the frame
+	private static readonly SyncIndex<CL_Button> _buttons = new(b => Key(b));
+	private static readonly SyncIndex<CL_HoldButton> _holdButtons = new(h => Key(h));
 	// presses of buttons whose tile is not generated yet on this client, replayed when the button starts
 	private static readonly HashSet<ulong> _pending = new();
 
@@ -71,8 +74,7 @@ public static class ButtonSync {
 	public static void Handle(byte kind, DataReader reader) {
 		ulong key = reader.GetULong();
 		if (kind == KIND_PRESS) {
-			foreach (var button in Object.FindObjectsOfType<CL_Button>(true)) {
-				if (Key(button) != key) continue;
+			if (_buttons.TryGet(key, out var button)) {
 				MPMain.LogInfo($"[ButtonSync] replay press {button.name}");
 				Replay(() => button.Interact());
 				return;
@@ -80,15 +82,13 @@ public static class ButtonSync {
 			_pending.Add(key);
 			return;
 		}
-		foreach (var hold in Object.FindObjectsOfType<CL_HoldButton>(true)) {
-			if (Key(hold) != key) continue;
+		if (_holdButtons.TryGet(key, out var hold)) {
 			if (hold.hasFinished) return;
 			Replay(() => {
 				hold.hasFinished = true;
 				if (hold.disableOnFinish) hold.canUse = false;
 				hold.finishEvent.Invoke();
 			});
-			return;
 		}
 	}
 

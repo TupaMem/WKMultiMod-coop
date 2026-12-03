@@ -33,6 +33,8 @@ public class TimerSync : Singleton<TimerSync>, ISyncModule {
 	}
 
 	private readonly Dictionary<ulong, Entry> _entries = new();
+	// packet handlers find timers here: a scene search per packet would stall the frame
+	internal static readonly SyncIndex<UT_Timer> TimerIndex = new(t => KeyOf(t));
 	private readonly Dictionary<ulong, UT_Timer> _timers = new();
 	private readonly TickTimer _sendTick = new TickTimer(SEND_INTERVAL, true);
 	private readonly TickTimer _refreshTick = new TickTimer(REFRESH, true);
@@ -136,9 +138,7 @@ public class TimerSync : Singleton<TimerSync>, ISyncModule {
 			if (!_entries.TryGetValue(key, out var e)) _entries[key] = e = new Entry();
 			e.Owner = senderId;
 			e.LastFromOwner = Time.unscaledTime;
-			foreach (var t in UnityEngine.Object.FindObjectsOfType<UT_Timer>(true)) {
-				if (KeyOf(t) == key) { ApplyState(t, running, timeLeft, (uint)fired); return; }
-			}
+			if (TimerIndex.TryGet(key, out var t)) ApplyState(t, running, timeLeft, (uint)fired);
 		} catch (Exception ex) {
 			MPMain.LogError($"[TimerSync] packet: {ex}");
 		}

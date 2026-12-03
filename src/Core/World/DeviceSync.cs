@@ -61,6 +61,11 @@ public class DeviceSync : Singleton<DeviceSync>, ISyncModule {
 	private readonly Dictionary<ulong, float> _remoteLeverTime = new();
 	private readonly TickTimer _leverTick = new TickTimer(LEVER_HZ, true);
 	private readonly TickTimer _refreshTick = new TickTimer(REFRESH, true);
+	// packet handlers find these by key: a scene search per packet would stall the frame
+	private readonly SyncIndex<UT_Door> _doors = new(d => KeyOf(d));
+	private readonly SyncIndex<UT_Toggle> _toggles = new(t => KeyOf(t));
+	private readonly SyncIndex<CL_ToggleButton> _toggleButtons = new(b => KeyOf(b));
+	private readonly SyncIndex<UT_Counter> _counters = new(c => KeyOf(c));
 	private float _snapshotAt = -1f;
 	private int _snapshotLeft;
 
@@ -259,22 +264,16 @@ public class DeviceSync : Singleton<DeviceSync>, ISyncModule {
 			ulong target = reader.GetULong();
 			if (kind == KIND_DOOR) {
 				bool open = reader.GetBool();
-				foreach (var door in UnityEngine.Object.FindObjectsOfType<UT_Door>(true)) {
-					if (KeyOf(door) == target) { ApplyDoor(door, open); return; }
-				}
+				if (_doors.TryGet(target, out var door)) ApplyDoor(door, open);
 				return;
 			}
 			if (kind == KIND_TOGGLE) {
 				byte type = reader.GetByte();
 				bool on = reader.GetBool();
 				if (type == 0) {
-					foreach (var toggle in UnityEngine.Object.FindObjectsOfType<UT_Toggle>(true)) {
-						if (KeyOf(toggle) == target) { ApplyToggle(toggle, on); return; }
-					}
+					if (_toggles.TryGet(target, out var toggle)) ApplyToggle(toggle, on);
 				} else {
-					foreach (var button in UnityEngine.Object.FindObjectsOfType<CL_ToggleButton>(true)) {
-						if (KeyOf(button) == target) { Applying = true; try { button.SetStateWithoutEvent(on); } finally { Applying = false; } return; }
-					}
+					if (_toggleButtons.TryGet(target, out var button)) { Applying = true; try { button.SetStateWithoutEvent(on); } finally { Applying = false; } }
 				}
 				return;
 			}
@@ -284,9 +283,7 @@ public class DeviceSync : Singleton<DeviceSync>, ISyncModule {
 			}
 			if (kind == KIND_COUNTER) {
 				int value = reader.GetInt();
-				foreach (var counter in UnityEngine.Object.FindObjectsOfType<UT_Counter>(true)) {
-					if (KeyOf(counter) == target) { ApplyCounter(counter, value); return; }
-				}
+				if (_counters.TryGet(target, out var counter)) ApplyCounter(counter, value);
 			}
 		} catch (Exception ex) {
 			MPMain.LogError($"[DeviceSync] packet {kind}: {ex}");
@@ -298,17 +295,17 @@ public class DeviceSync : Singleton<DeviceSync>, ISyncModule {
 		switch (type) {
 			case T_DOOR: {
 				bool open = reader.GetBool();
-				foreach (var d in UnityEngine.Object.FindObjectsOfType<UT_Door>(true)) if (KeyOf(d) == key) { ApplyDoor(d, open); break; }
+				if (_doors.TryGet(key, out var d)) ApplyDoor(d, open);
 				break;
 			}
 			case T_UTOGGLE: {
 				bool on = reader.GetBool();
-				foreach (var t in UnityEngine.Object.FindObjectsOfType<UT_Toggle>(true)) if (KeyOf(t) == key) { ApplyToggle(t, on); break; }
+				if (_toggles.TryGet(key, out var t)) ApplyToggle(t, on);
 				break;
 			}
 			case T_CTOGGLE: {
 				bool on = reader.GetBool();
-				foreach (var b in UnityEngine.Object.FindObjectsOfType<CL_ToggleButton>(true)) if (KeyOf(b) == key) { Applying = true; try { b.SetStateWithoutEvent(on); } finally { Applying = false; } break; }
+				if (_toggleButtons.TryGet(key, out var b)) { Applying = true; try { b.SetStateWithoutEvent(on); } finally { Applying = false; } }
 				break;
 			}
 			case T_LEVER: {
@@ -319,14 +316,12 @@ public class DeviceSync : Singleton<DeviceSync>, ISyncModule {
 				bool running = reader.GetBool();
 				float left = reader.GetFloat();
 				ulong fired = reader.GetULong();
-				foreach (var t in UnityEngine.Object.FindObjectsOfType<UT_Timer>(true)) {
-					if (KeyOf(t) == key && !TimerSync.IsOwner(t)) { TimerSync.ApplyState(t, running, left, (uint)fired); break; }
-				}
+				if (TimerSync.TimerIndex.TryGet(key, out var t) && !TimerSync.IsOwner(t)) TimerSync.ApplyState(t, running, left, (uint)fired);
 				break;
 			}
 			case T_COUNTER: {
 				int value = reader.GetInt();
-				foreach (var c in UnityEngine.Object.FindObjectsOfType<UT_Counter>(true)) if (KeyOf(c) == key) { ApplyCounter(c, value); break; }
+				if (_counters.TryGet(key, out var c)) ApplyCounter(c, value);
 				break;
 			}
 			default:
