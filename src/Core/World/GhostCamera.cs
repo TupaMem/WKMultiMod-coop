@@ -224,25 +224,17 @@ public class GhostCamera : MonoBehaviour {
 	}
 }
 
-/// <summary>Diagnostics: who starts and ends a computer camera takeover, and in what state the local player is.</summary>
+/// <summary>
+/// A ghost never takes over the camera: the computer takeover (UT_CameraTakeover) lerps the field of view of the local
+/// camera, which is the ghost view. A takeover that was already running before the death is still ended, or its
+/// field of view would stay stuck.
+/// </summary>
 [HarmonyPatch(typeof(UT_CameraTakeover), nameof(UT_CameraTakeover.TakeoverCamera))]
 public static class Patch_CameraTakeover_Begin {
-	private static void Postfix(UT_CameraTakeover __instance) {
-		try {
-			MPMain.LogInfo($"[CameraTakeover] begin on {__instance.transform.root.name}/{__instance.name} {GhostSync.HandsState(ENT_Player.GetPlayer())} ghost={GhostSync.IsGhost(MPSteamworks.UserSteamId)}");
-		} catch (Exception ex) {
-			MPMain.LogError($"[CameraTakeover] begin log: {ex.Message}");
-		}
-	}
+	private static bool Prefix() => !GhostSync.LocalIsGhost;
 }
 
 [HarmonyPatch(typeof(UT_CameraTakeover), nameof(UT_CameraTakeover.EndTakeover))]
 public static class Patch_CameraTakeover_End {
-	private static void Postfix(UT_CameraTakeover __instance) {
-		try {
-			MPMain.LogInfo($"[CameraTakeover] end on {__instance.transform.root.name}/{__instance.name} ghost={GhostSync.IsGhost(MPSteamworks.UserSteamId)}");
-		} catch (Exception ex) {
-			MPMain.LogError($"[CameraTakeover] end log: {ex.Message}");
-		}
-	}
+	private static bool Prefix(UT_CameraTakeover __instance) => !GhostSync.LocalIsGhost || __instance.isTakingOver;
 }
