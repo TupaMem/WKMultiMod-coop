@@ -6,9 +6,11 @@ using System.Linq;
 using System.Reflection;
 using System.Reflection.Emit;
 using UnityEngine;
+using WKMPMod.Components;
 using WKMPMod.Core;
 using WKMPMod.Data;
 using WKMPMod.NetWork;
+using WKMPMod.RemotePlayers;
 using WKMPMod.Util;
 using static WKMPMod.Data.MPWriterPool;
 
@@ -19,7 +21,9 @@ namespace WKMPMod.World;
 /// AI runs here, see DenizenFire) sends the state; the others follow it and play the same visuals.
 /// <para>
 /// Barnacle: each tongue's tip, state (searching, reaching, grabbing, retracting), aim, latch and the eating flag.
-/// Owner-only: scanning, grabbing, pulling and hurting (the grabbed player's machine receives the force and damage).
+/// The owner scans and aims (at the nearest player, remote players included) but does not grab remote players. A player
+/// touched by a tongue is grabbed on his own machine (he is pulled and hurt there) and sends Grab; the owner draws that
+/// tongue to him until his Release. A copy of a remote barnacle grabs the local player the same way.
 /// Turret: gun rotation, and each shot (origin, end, hit) plays the tracer and sound; the damage stays on the owner.
 /// </para>
 /// </summary>
@@ -28,10 +32,17 @@ public class DenizenVisualSync : Singleton<DenizenVisualSync>, ISyncModule {
 	public const byte KIND_BARNACLE_VOMIT = 31; // ulong key
 	public const byte KIND_TURRET_AIM = 32;     // ulong key, quaternion local rotation of the gun
 	public const byte KIND_TURRET_SHOT = 33;    // ulong key, origin, end, bool hit
+	public const byte KIND_BARNACLE_GRAB = 35;    // sent by the grabbed player: ulong barnacle key, byte tongue index
+	public const byte KIND_BARNACLE_RELEASE = 36; // sent by the grabbed player: ulong barnacle key, byte tongue index
 
 	private const float SEND_INTERVAL = 0.1f;
 	private const float REFRESH = 1f;
 	private const float FOLLOW_RATE = 15f;
+	private const float AIM_CONE = 60f;   // degrees around the tongue, as in the vanilla FindTarget
+	// scan ranges: a held player further away ends the hold (the vanilla grab retracts at the same distance)
+	private const float HOLD_RANGE = 2f;
+	// shortcut: a copy ignores touches for this long after its player let go, so an older owner packet cannot grab again; tune in game
+	private const float REGRAB_DELAY = 0.5f;
 
 	private static readonly AccessTools.FieldRef<Barnacle_Tongue_Basic, Vector3> ReachRef = AccessTools.FieldRefAccess<Barnacle_Tongue_Basic, Vector3>("reachPoint");
 	private static readonly AccessTools.FieldRef<Barnacle_Tongue_Basic, Barnacle_Tongue_Core.TongueState> StateRef = AccessTools.FieldRefAccess<Barnacle_Tongue_Basic, Barnacle_Tongue_Core.TongueState>("state");
@@ -41,11 +52,20 @@ public class DenizenVisualSync : Singleton<DenizenVisualSync>, ISyncModule {
 	private static readonly AccessTools.FieldRef<Barnacle_Tongue_Basic, float> SlackRef = AccessTools.FieldRefAccess<Barnacle_Tongue_Basic, float>("tongueSlack");
 	private static readonly AccessTools.FieldRef<Barnacle_Tongue_Basic, Transform> VisualRef = AccessTools.FieldRefAccess<Barnacle_Tongue_Basic, Transform>("visualObject");
 	private static readonly AccessTools.FieldRef<Barnacle_Tongue_Basic, Material> MaterialRef = AccessTools.FieldRefAccess<Barnacle_Tongue_Basic, Material>("tongueMaterial");
+	private static readonly AccessTools.FieldRef<Barnacle_Tongue_Basic, GameEntity> GrabbedRef = AccessTools.FieldRefAccess<Barnacle_Tongue_Basic, GameEntity>("grabbedEntity");
+	private static readonly AccessTools.FieldRef<Barnacle_Tongue_Basic, Vector3> GrabLocalRef = AccessTools.FieldRefAccess<Barnacle_Tongue_Basic, Vector3>("grabbedLocalPosition");
+	private static readonly AccessTools.FieldRef<Barnacle_Tongue_Basic, float> PullRef = AccessTools.FieldRefAccess<Barnacle_Tongue_Basic, float>("pullStrength");
+	private static readonly AccessTools.FieldRef<RemotePlayer, Vector3> RemoteVelocityRef = AccessTools.FieldRefAccess<RemotePlayer, Vector3>("_velocity");
 	private static readonly AccessTools.FieldRef<DEN_Barnacle, bool> EatingRef = AccessTools.FieldRefAccess<DEN_Barnacle, bool>("eating");
 	private static readonly AccessTools.FieldRef<DEN_Turret, float> ShootTimeRef = AccessTools.FieldRefAccess<DEN_Turret, float>("shootTime");
 	private static readonly AccessTools.FieldRef<DEN_Turret, float> SpreadRef = AccessTools.FieldRefAccess<DEN_Turret, float>("spreadMult");
 	private static readonly AccessTools.FieldRef<DEN_Turret, bool> KnockedOverRef = AccessTools.FieldRefAccess<DEN_Turret, bool>("knockedOver");
 	private static readonly MethodInfo PlayTracerMethod = AccessTools.Method(typeof(DEN_Turret), "PlayTracer");
+
+	// the aim chosen by BeginFindTarget for the FindTarget call in progress; the IL of FindTarget reads it
+	private static Transform _aimTransform;
+	private static Vector3 _aimVelocity;
+	private static bool _aimSelected;
 
 	/// <summary>True while a remote state is being applied: its own visuals are not sent back.</summary>
 	public static bool Applying { get; private set; }
@@ -60,6 +80,12 @@ public class DenizenVisualSync : Singleton<DenizenVisualSync>, ISyncModule {
 	private readonly Dictionary<ulong, DEN_Turret> _turrets = new();
 	private readonly Dictionary<ulong, BarnacleView> _barnacleViews = new();
 	private readonly Dictionary<ulong, Quaternion> _gunTargets = new();
+	// owner: tongue -> the remote player it holds (drawn to him until his Release)
+	private readonly Dictionary<Barnacle_Tongue_Basic, IDType> _remoteHolds = new();
+	// copy: tongues that hold the local player (the vanilla pull and bite run here)
+	private readonly HashSet<Barnacle_Tongue_Basic> _localHolds = new();
+	// copy: when the local player last let go of a tongue
+	private readonly Dictionary<Barnacle_Tongue_Basic, float> _releasedAt = new();
 	private readonly TickTimer _sendTick = new TickTimer(SEND_INTERVAL, true);
 	private readonly TickTimer _refreshTick = new TickTimer(REFRESH, true);
 
@@ -74,6 +100,9 @@ public class DenizenVisualSync : Singleton<DenizenVisualSync>, ISyncModule {
 		_turrets.Clear();
 		_barnacleViews.Clear();
 		_gunTargets.Clear();
+		_remoteHolds.Clear();
+		_localHolds.Clear();
+		_releasedAt.Clear();
 	}
 
 	public void OnLeave() => OnResetMap();
@@ -106,11 +135,11 @@ public class DenizenVisualSync : Singleton<DenizenVisualSync>, ISyncModule {
 			if (turret.turretGun == null) continue;
 			turret.turretGun.localRotation = Quaternion.Slerp(turret.turretGun.localRotation, target, k);
 		}
-		// remote barnacles: the eating flag follows the owner
+		// remote barnacles: the eating flag follows the owner, and the bite on the player this machine holds
 		foreach (var kv in _barnacles) {
 			var barnacle = kv.Value;
 			if (barnacle == null || !IsRemote(barnacle) || !_barnacleViews.TryGetValue(kv.Key, out var view)) continue;
-			EatingRef(barnacle) = view.Eating;
+			EatingRef(barnacle) = view.Eating || HoldsLocal(barnacle);
 		}
 	}
 
@@ -130,12 +159,12 @@ public class DenizenVisualSync : Singleton<DenizenVisualSync>, ISyncModule {
 		foreach (var turret in UnityEngine.Object.FindObjectsOfType<DEN_Turret>(true)) _turrets[KeyOf(turret)] = turret;
 	}
 
-	private static void SendBarnacle(ulong key, DEN_Barnacle barnacle) {
+	private void SendBarnacle(ulong key, DEN_Barnacle barnacle) {
 		if (!(barnacle.tongueInterface is Barnacle_Tongue_Interface_Module_Basic basic)) return;
 		var writer = GetWriter(MPSteamworks.UserSteamId, MPProtocol.BroadcastId, PacketType.WorldStateSync);
 		writer.Put(KIND_BARNACLE);
 		writer.Put(key);
-		writer.Put(EatingRef(barnacle));
+		writer.Put(EatingRef(barnacle) || HoldsRemote(basic));
 		int count = Math.Min(basic.tongues.Count, 8);
 		writer.Put((byte)count);
 		for (int i = 0; i < count; i++) {
@@ -181,6 +210,45 @@ public class DenizenVisualSync : Singleton<DenizenVisualSync>, ISyncModule {
 		MPSteamworks.Instance.Broadcast(writer, SendType.Reliable);
 	}
 
+	/// <summary>A grab or a release of a tongue: the owner and the others need it, so it is reliable.</summary>
+	private static void SendTongueEvent(byte kind, ulong key, int index) {
+		if (!MPCore.CanSync) return;
+		var writer = GetWriter(MPSteamworks.UserSteamId, MPProtocol.BroadcastId, PacketType.WorldStateSync);
+		writer.Put(kind);
+		writer.Put(key);
+		writer.Put((byte)index);
+		MPSteamworks.Instance.Broadcast(writer, SendType.Reliable);
+	}
+
+	private bool HoldsRemote(Barnacle_Tongue_Interface_Module_Basic basic) {
+		foreach (var tongue in basic.tongues) {
+			if (tongue != null && _remoteHolds.ContainsKey(tongue)) return true;
+		}
+		return false;
+	}
+
+	/// <summary>True while a tongue of this (remote) barnacle holds the player of this machine.</summary>
+	internal bool HoldsLocal(DEN_Barnacle barnacle) {
+		foreach (var tongue in _localHolds) {
+			if (_tongueOwner.TryGetValue(tongue, out var map) && _barnacles.TryGetValue(map.barnacle, out var owner) && owner == barnacle) return true;
+		}
+		return false;
+	}
+
+	/// <summary>The tongue's Update. Returns true when the vanilla Update must not run on this machine.</summary>
+	internal bool TongueUpdate(Barnacle_Tongue_Basic tongue) {
+		if (_localHolds.Contains(tongue)) {
+			// the vanilla pull and bite run here while the local player is held, until he is let go (here or by the owner)
+			bool ownerLetGo = OwnerLetGo(tongue);
+			if (GrabbedRef(tongue) != null && !ownerLetGo) return false;
+			if (GrabbedRef(tongue) != null) tongue.Retract();
+			EndLocalHold(tongue);
+		}
+		if (_remoteHolds.TryGetValue(tongue, out var holder) && DrawHeld(tongue, holder)) return true;
+		if (TryGrabLocal(tongue)) return false;
+		return FollowTongue(tongue);
+	}
+
 	/// <summary>A tongue of a remote barnacle: its visuals follow the owner's state. Returns true if it was handled.</summary>
 	internal bool FollowTongue(Barnacle_Tongue_Basic tongue) {
 		if (!_tongueOwner.TryGetValue(tongue, out var map)) {
@@ -191,8 +259,7 @@ public class DenizenVisualSync : Singleton<DenizenVisualSync>, ISyncModule {
 		if (!_barnacles.TryGetValue(map.barnacle, out var barnacle) || barnacle == null || !IsRemote(barnacle)) return false;
 		if (!_barnacleViews.TryGetValue(map.barnacle, out var view) || map.index >= view.Tongues.Length) return true;
 		var target = view.Tongues[map.index];
-		float dt = Time.deltaTime;
-		float k = 1f - Mathf.Exp(-FOLLOW_RATE * dt);
+		float k = 1f - Mathf.Exp(-FOLLOW_RATE * Time.deltaTime);
 		var reach = ReachRef(tongue);
 		reach = Vector3.Distance(reach, target.reach) > 5f ? target.reach : Vector3.Lerp(reach, target.reach, k);
 		ReachRef(tongue) = reach;
@@ -200,13 +267,18 @@ public class DenizenVisualSync : Singleton<DenizenVisualSync>, ISyncModule {
 		AimingRef(tongue) = target.aiming;
 		AimTargetRef(tongue) = target.aimTarget;
 		LatchedRef(tongue) = target.latched;
+		DrawTip(tongue, barnacle, reach);
+		return true;
+	}
 
-		// the same visuals as the owner's tongue: the tip, its length and the slack
+	/// <summary>The tongue's visuals from its origin to a tip: the same as the owner's tongue (length, wiggle, slack).</summary>
+	private static void DrawTip(Barnacle_Tongue_Basic tongue, DEN_Barnacle barnacle, Vector3 reach) {
 		var visual = VisualRef(tongue);
 		var material = MaterialRef(tongue);
 		var basic = barnacle.tongueInterface as Barnacle_Tongue_Interface_Module_Basic;
 		float wiggle = basic != null ? basic.tongueWiggle : 0.1f;
 		float gravity = basic != null ? basic.tongueGravity : 1f;
+		float dt = Time.deltaTime;
 		var pos = visual.position;
 		if (reach - pos != Vector3.zero) visual.rotation = Quaternion.LookRotation(reach - pos);
 		float dist = Vector3.Distance(pos, reach);
@@ -216,8 +288,174 @@ public class DenizenVisualSync : Singleton<DenizenVisualSync>, ISyncModule {
 		float slack = Mathf.Lerp(SlackRef(tongue), dist * gravity, dt);
 		SlackRef(tongue) = slack;
 		material.SetFloat("_Slack", slack);
+	}
+
+	/// <summary>
+	/// Owner: a remote player holds the tongue, so it is drawn to him and its AI waits. False when the hold has ended
+	/// (he is gone, or too far, or the barnacle is dead); the vanilla Update then retracts the tongue.
+	/// </summary>
+	private bool DrawHeld(Barnacle_Tongue_Basic tongue, IDType holder) {
+		if (!_tongueOwner.TryGetValue(tongue, out var map) || !_barnacles.TryGetValue(map.barnacle, out var barnacle) || barnacle == null
+			|| barnacle.dead || IsRemote(barnacle) || !(barnacle.tongueInterface is Barnacle_Tongue_Interface_Module_Basic basic)
+			|| !RPManager.Instance.Players.TryGetValue(holder, out var container) || container.PlayerObject == null || container.IsDead) {
+			_remoteHolds.Remove(tongue);
+			return false;
+		}
+		Vector3 point = container.PlayerObject.transform.position + Vector3.up * 0.5f;
+		if (Vector3.Distance(point, tongue.tongue.position) > basic.scanDistance * HOLD_RANGE) {
+			_remoteHolds.Remove(tongue);
+			return false;
+		}
+		ReachRef(tongue) = point;
+		StateRef(tongue) = Barnacle_Tongue_Core.TongueState.grabbing;
+		DrawTip(tongue, barnacle, point);
 		return true;
 	}
+
+	/// <summary>
+	/// Copy of a remote barnacle: a reaching tongue that touches the local player grabs him here, because the owner does not
+	/// grab remote players. True when it grabbed.
+	/// </summary>
+	private bool TryGrabLocal(Barnacle_Tongue_Basic tongue) {
+		if (!_tongueOwner.TryGetValue(tongue, out var map) || !_barnacles.TryGetValue(map.barnacle, out var barnacle) || barnacle == null || barnacle.dead || !IsRemote(barnacle)) return false;
+		if (!_barnacleViews.TryGetValue(map.barnacle, out var view) || map.index >= view.Tongues.Length) return false;
+		if (view.Tongues[map.index].state != (int)Barnacle_Tongue_Core.TongueState.reaching) return false;
+		if (_releasedAt.TryGetValue(tongue, out float released) && Time.time - released < REGRAB_DELAY) return false;
+		var player = ENT_Player.GetPlayer();
+		if (player == null || player.IsDead() || !(barnacle.tongueInterface is Barnacle_Tongue_Interface_Module_Basic basic)) return false;
+		Vector3 from = tongue.tongue.position;
+		Vector3 delta = ReachRef(tongue) - from;
+		float length = delta.magnitude;
+		if (length <= 0f) return false;
+		foreach (var hit in Physics.RaycastAll(from, delta / length, length, basic.playerMask)) {
+			if (hit.collider.GetComponent<GameEntity>() != player) continue;
+			if (!GrabLocal(tongue, barnacle, player, hit)) return false;
+			SendTongueEvent(KIND_BARNACLE_GRAB, map.barnacle, map.index);
+			return true;
+		}
+		return false;
+	}
+
+	/// <summary>The vanilla grab, applied to the local player on this machine. False when the tongue does not hold him.</summary>
+	private bool GrabLocal(Barnacle_Tongue_Basic tongue, DEN_Barnacle barnacle, ENT_Player player, RaycastHit hit) {
+		PullRef(tongue) = 0f;
+		StateRef(tongue) = Barnacle_Tongue_Core.TongueState.grabbing;
+		var info = Damageable.DamageInfo.CreateDamageInfo(tongue.hitDamage, tongue.hitDamageSource);
+		info.intensity = tongue.hitIntensity;
+		info.position = hit.point;
+		info.sourceEntity = barnacle;
+		player.Damage(info);
+		barnacle.clipHandler.PlaySound("barnacle:grabbed-object");
+		barnacle.OnGrab();
+		if (!tongue.grabOnHit) {
+			// touch only: the vanilla tongue lets go at once, and so does the owner's tongue (nothing is sent)
+			_releasedAt[tongue] = Time.time;
+			tongue.Retract();
+			return false;
+		}
+		GrabbedRef(tongue) = player;
+		GrabLocalRef(tongue) = hit.collider.transform.InverseTransformPoint(hit.point);
+		if (tongue.dropPlayerOnHit) player.DropHang(0.4f, 1f, cooldownOnlyOnHangingHands: false, "drop", canResist: true);
+		_localHolds.Add(tongue);
+		return true;
+	}
+
+	/// <summary>A copy: the owner's tongue is retracting or searching again, so it has let go of the player (cut, or retracted).</summary>
+	private bool OwnerLetGo(Barnacle_Tongue_Basic tongue) {
+		if (!_tongueOwner.TryGetValue(tongue, out var map) || !_barnacleViews.TryGetValue(map.barnacle, out var view) || map.index >= view.Tongues.Length) return false;
+		int state = view.Tongues[map.index].state;
+		return state == (int)Barnacle_Tongue_Core.TongueState.retracting || state == (int)Barnacle_Tongue_Core.TongueState.searching;
+	}
+
+	/// <summary>Owner: the tongue retracted (let go, cut), so the remote player it held is let go too.</summary>
+	internal void OnTongueRetract(Barnacle_Tongue_Basic tongue) => _remoteHolds.Remove(tongue);
+
+	private void EndLocalHold(Barnacle_Tongue_Basic tongue) {
+		_localHolds.Remove(tongue);
+		_releasedAt[tongue] = Time.time;
+		if (_tongueOwner.TryGetValue(tongue, out var map)) SendTongueEvent(KIND_BARNACLE_RELEASE, map.barnacle, map.index);
+	}
+
+	/// <summary>
+	/// The tongue's scan. True skips it: a copy never scans (TryGrabLocal does its check), and the owner skips a remote player,
+	/// whose machine grabs him.
+	/// </summary>
+	internal bool SkipScan(Barnacle_Tongue_Basic tongue) {
+		if (!_tongueOwner.TryGetValue(tongue, out var map) || !_barnacles.TryGetValue(map.barnacle, out var barnacle) || barnacle == null) return false;
+		if (IsRemote(barnacle)) return true;
+		if (!(barnacle.tongueInterface is Barnacle_Tongue_Interface_Module_Basic basic)) return false;
+		return Physics.Linecast(tongue.tongue.position, ReachRef(tongue), out var hit, basic.playerMask) && hit.collider.GetComponentInParent<RemotePlayer>() != null;
+	}
+
+	/// <summary>Owner: a player's machine grabbed him with one of our tongues. The tongue is drawn to him until his release.</summary>
+	private void OnRemoteGrab(IDType holder, ulong key, int index) {
+		var tongue = OwnedTongue(key, index);
+		if (tongue == null || _remoteHolds.ContainsKey(tongue) || !RPManager.Instance.Players.ContainsKey(holder)) return;
+		_remoteHolds[tongue] = holder;
+		StateRef(tongue) = Barnacle_Tongue_Core.TongueState.grabbing;
+	}
+
+	/// <summary>Owner: the player let go, so the tongue retracts as in the vanilla game.</summary>
+	private void OnRemoteRelease(IDType holder, ulong key, int index) {
+		var tongue = OwnedTongue(key, index);
+		if (tongue == null || !_remoteHolds.TryGetValue(tongue, out var held) || held != holder) return;
+		_remoteHolds.Remove(tongue);
+		tongue.Retract();
+	}
+
+	/// <summary>A tongue of a barnacle whose AI runs on this machine, or null.</summary>
+	private Barnacle_Tongue_Basic OwnedTongue(ulong key, int index) {
+		if (!_barnacles.TryGetValue(key, out var barnacle) || barnacle == null || barnacle.dead || IsRemote(barnacle)) return null;
+		if (!(barnacle.tongueInterface is Barnacle_Tongue_Interface_Module_Basic basic) || index < 0 || index >= basic.tongues.Count) return null;
+		return basic.tongues[index];
+	}
+
+	/// <summary>
+	/// Before FindTarget: the owner aims at the nearest player within the tongue's scan range and cone, remote players included.
+	/// The vanilla FindTarget only sees the local player; its IL reads the choice through AimTransform and AimVelocity.
+	/// </summary>
+	internal static void BeginFindTarget(Barnacle_Tongue_Basic tongue) {
+		_aimSelected = false;
+		var barnacle = tongue.tongue != null ? tongue.tongue.GetComponentInParent<DEN_Barnacle>() : null;
+		if (barnacle == null || IsRemote(barnacle) || !(barnacle.tongueInterface is Barnacle_Tongue_Interface_Module_Basic basic)) return;
+		Vector3 origin = tongue.tongue.position;
+		Vector3 forward = tongue.aimEye != null ? tongue.aimEye.forward : tongue.tongue.forward;
+		Transform best = null;
+		Vector3 bestVelocity = Vector3.zero;
+		float bestDistance = float.MaxValue;
+		void Consider(Transform target, Vector3 velocity) {
+			float distance = Vector3.Distance(target.position, origin);
+			if (distance >= basic.scanDistance || distance >= bestDistance) return;
+			Vector3 lead = target.position + velocity * tongue.velocityLead - origin;
+			if (Vector3.Angle(forward, lead.normalized) >= AIM_CONE) return;
+			best = target;
+			bestVelocity = velocity;
+			bestDistance = distance;
+		}
+		var local = ENT_Player.playerObject;
+		if (local != null) Consider(local.transform, local.cCon.velocity);
+		foreach (var container in RPManager.Instance.Players.Values) {
+			var obj = container?.PlayerObject;
+			if (obj == null || container.IsDead || !obj.activeInHierarchy) continue;
+			Consider(obj.transform, container.remotePlayer != null ? RemoteVelocityRef(container.remotePlayer) : Vector3.zero);
+		}
+		// nobody in the cone: the vanilla choice (the local player, which the vanilla code then checks itself)
+		if (best == null) return;
+		_aimSelected = true;
+		_aimTransform = best;
+		_aimVelocity = bestVelocity;
+	}
+
+	internal static void EndFindTarget() {
+		_aimSelected = false;
+		_aimTransform = null;
+	}
+
+	/// <summary>Replaces ENT_Player.playerObject.transform in FindTarget.</summary>
+	public static Transform AimTransform() => _aimSelected ? _aimTransform : (ENT_Player.playerObject != null ? ENT_Player.playerObject.transform : null);
+
+	/// <summary>Replaces ENT_Player.playerObject.cCon.velocity in FindTarget.</summary>
+	public static Vector3 AimVelocity() => _aimSelected ? _aimVelocity : ENT_Player.playerObject.cCon.velocity;
 
 	/// <summary>Remote shot: the tracer and the sound. The damage was dealt by the owner.</summary>
 	private static void PlayRemoteShot(DEN_Turret turret, Vector3 origin, Vector3 end, bool hit) {
@@ -243,6 +481,14 @@ public class DenizenVisualSync : Singleton<DenizenVisualSync>, ISyncModule {
 				}
 				view.Tongues = tongues;
 				_barnacleViews[key] = view;
+				return;
+			}
+			if (kind == KIND_BARNACLE_GRAB) {
+				OnRemoteGrab(senderId, key, reader.GetByte());
+				return;
+			}
+			if (kind == KIND_BARNACLE_RELEASE) {
+				OnRemoteRelease(senderId, key, reader.GetByte());
 				return;
 			}
 			if (kind == KIND_BARNACLE_VOMIT) {
@@ -328,16 +574,99 @@ public static class Patch_DenizenVisual_TurretShoot {
 	private static readonly AccessTools.FieldRef<DEN_Turret, bool> KnockedOverRef = AccessTools.FieldRefAccess<DEN_Turret, bool>("knockedOver");
 }
 
-/// <summary>A barnacle tongue on this machine follows the owner while the barnacle is remote.</summary>
+/// <summary>
+/// A barnacle tongue's Update: a copy follows the owner, except the tongue that holds the local player; the owner's tongue
+/// waits while a remote player holds it.
+/// </summary>
 [HarmonyPatch(typeof(Barnacle_Tongue_Basic), "Update")]
 public static class Patch_DenizenVisual_TongueUpdate {
-	private static bool Prefix(Barnacle_Tongue_Basic __instance) => !DenizenVisualSync.Instance.FollowTongue(__instance);
+	private static bool Prefix(Barnacle_Tongue_Basic __instance) => !DenizenVisualSync.Instance.TongueUpdate(__instance);
 }
 
-/// <summary>Only the owner's barnacle hurts what it holds and reaches for targets.</summary>
+/// <summary>The owner's tongue retracts (let go or cut): its remote hold ends, and the grabbed player's copy sees it in the state.</summary>
+[HarmonyPatch(typeof(Barnacle_Tongue_Basic), nameof(Barnacle_Tongue_Basic.Retract))]
+public static class Patch_DenizenVisual_TongueRetract {
+	private static void Postfix(Barnacle_Tongue_Basic __instance) => DenizenVisualSync.Instance.OnTongueRetract(__instance);
+}
+
+/// <summary>The owner's scan skips a remote player: his machine grabs him.</summary>
+[HarmonyPatch(typeof(Barnacle_Tongue_Basic), "ScanForHitEntity")]
+public static class Patch_DenizenVisual_TongueScan {
+	private static bool Prefix(Barnacle_Tongue_Basic __instance) => !DenizenVisualSync.Instance.SkipScan(__instance);
+}
+
+/// <summary>
+/// The owner's tongue aims at the nearest player, remote ones included. The IL replaces the reads of ENT_Player.playerObject
+/// in FindTarget with the chosen player (AimTransform, AimVelocity); the rest of the vanilla code runs as before.
+/// </summary>
+[HarmonyPatch(typeof(Barnacle_Tongue_Basic), nameof(Barnacle_Tongue_Basic.FindTarget))]
+public static class Patch_DenizenVisual_FindTarget {
+	private static void Prefix(Barnacle_Tongue_Basic __instance) => DenizenVisualSync.BeginFindTarget(__instance);
+
+	private static Exception Finalizer(Exception __exception) {
+		DenizenVisualSync.EndFindTarget();
+		return __exception;
+	}
+
+	private static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions) {
+		var playerObject = AccessTools.Field(typeof(ENT_Player), nameof(ENT_Player.playerObject));
+		var cCon = AccessTools.Field(typeof(ENT_Player), nameof(ENT_Player.cCon));
+		var getTransform = AccessTools.PropertyGetter(typeof(Component), nameof(Component.transform));
+		var getVelocity = AccessTools.PropertyGetter(typeof(CharacterController), nameof(CharacterController.velocity));
+		var aimTransform = AccessTools.Method(typeof(DenizenVisualSync), nameof(DenizenVisualSync.AimTransform));
+		var aimVelocity = AccessTools.Method(typeof(DenizenVisualSync), nameof(DenizenVisualSync.AimVelocity));
+
+		var codes = new List<CodeInstruction>(instructions);
+		var result = new List<CodeInstruction>(codes.Count);
+		int transforms = 0, velocities = 0;
+		for (int i = 0; i < codes.Count; i++) {
+			var code = codes[i];
+			if (!code.LoadsField(playerObject)) {
+				result.Add(code);
+				continue;
+			}
+			// playerObject.cCon.velocity → AimVelocity()
+			if (i + 2 < codes.Count && codes[i + 1].LoadsField(cCon) && codes[i + 2].Calls(getVelocity)) {
+				result.Add(Replace(code, aimVelocity));
+				velocities++;
+				i += 2;
+				continue;
+			}
+			// playerObject.transform → AimTransform()
+			if (i + 1 < codes.Count && codes[i + 1].Calls(getTransform)) {
+				result.Add(Replace(code, aimTransform));
+				transforms++;
+				i += 1;
+				continue;
+			}
+			// playerObject != null → AimTransform() != null
+			if (i + 1 < codes.Count && codes[i + 1].opcode == OpCodes.Ldnull) {
+				result.Add(Replace(code, aimTransform));
+				continue;
+			}
+			// an unknown use: keep the vanilla FindTarget (it aims at the local player only)
+			MPMain.LogWarning($"[MP Barnacle] FindTarget IL changed (unknown use of playerObject at {i}), aiming at remote players disabled");
+			return codes;
+		}
+		if (transforms == 0 || velocities == 0) {
+			MPMain.LogWarning($"[MP Barnacle] FindTarget IL changed (transform {transforms}, velocity {velocities}), aiming at remote players disabled");
+			return codes;
+		}
+		return result;
+	}
+
+	/// <summary>Turns the instruction into a call in place, so the jump targets that point at it stay valid.</summary>
+	private static CodeInstruction Replace(CodeInstruction code, MethodInfo method) {
+		code.opcode = OpCodes.Call;
+		code.operand = method;
+		return code;
+	}
+}
+
+/// <summary>A remote barnacle bites only the player that its tongue holds on this machine.</summary>
 [HarmonyPatch(typeof(DEN_Barnacle), nameof(DEN_Barnacle.HurtHeld))]
 public static class Patch_DenizenVisual_BarnacleHurt {
-	private static bool Prefix(DEN_Barnacle __instance) => !DenizenVisualSync.IsRemote(__instance);
+	private static bool Prefix(DEN_Barnacle __instance) => !DenizenVisualSync.IsRemote(__instance) || DenizenVisualSync.Instance.HoldsLocal(__instance);
 }
 
 [HarmonyPatch(typeof(DEN_Barnacle), nameof(DEN_Barnacle.ReachTongues))]

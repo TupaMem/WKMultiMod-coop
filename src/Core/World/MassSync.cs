@@ -473,6 +473,8 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 				case DenizenVisualSync.KIND_BARNACLE_VOMIT:
 				case DenizenVisualSync.KIND_TURRET_AIM:
 				case DenizenVisualSync.KIND_TURRET_SHOT:
+				case DenizenVisualSync.KIND_BARNACLE_GRAB:
+				case DenizenVisualSync.KIND_BARNACLE_RELEASE:
 					DenizenVisualSync.Instance.HandlePacket(senderId, kind, reader);
 					return;
 				case BodySizeSync.KIND_BODY_SIZE:
