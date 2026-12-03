@@ -113,6 +113,12 @@ public class GhostSync : Singleton<GhostSync>, ISyncModule {
 		}
 	}
 
+	/// <summary>Diagnostics: game flags that gate input, physics and the death state.</summary>
+	internal static string GameFlags() {
+		var gm = CL_GameManager.gMan;
+		return gm == null ? "gMan=null" : $"lockPlayer={gm.lockPlayer} lockInput={gm.lockPlayerInput} paused={gm.isPaused} reviving={gm.IsReviving()} timeScale={Time.timeScale}";
+	}
+
 	internal static void ResetHands(ENT_Player p) {
 		try {
 			if (p?.hands != null) {
@@ -774,6 +780,7 @@ public class GhostSync : Singleton<GhostSync>, ISyncModule {
 
 	private void ApplyRevive(IDType target, IDType requester, int price, Vector3 pos, float yaw, bool hasPos) {
 		bool wasGhost = _ghosts.Remove(target);
+		MPMain.LogInfo($"[GhostSync] apply revive target={target} requester={requester} price={price} hasPos={hasPos} pos={pos} yaw={yaw:0.#} self={target == MPSteamworks.UserSteamId} localSeparate={MassSync.LocalOwnership || _localGhostSeparate} branch: {ShortcutMergeModule.DescribeCurrent()}");
 		if (target == MPSteamworks.UserSteamId) {
 			bool localSeparate = MassSync.LocalOwnership || _localGhostSeparate;
 			bool requesterSeparate = requester != MPSteamworks.UserSteamId && MassSync.Instance.IsSeparate(requester);
@@ -867,7 +874,9 @@ public class GhostSync : Singleton<GhostSync>, ISyncModule {
 			if (data != null) {
 				WipeInventory(data, local);
 				data.LoadDataIntoPlayer(local, loadInventory: true, loadPerks: true, loadBuffs: true);
+				MPMain.LogInfo($"[GhostSync] revive: save loaded {HandsState(local)} {GameFlags()}");
 			}
+			else MPMain.LogInfo("[GhostSync] revive: no saved data, nothing loaded");
 			if (local.IsDead()) local.Revive();
 			MPMain.LogInfo($"[GhostSync] after Revive(): {HandsState(local)}");
 			ResetHands(local);
@@ -893,13 +902,14 @@ public class GhostSync : Singleton<GhostSync>, ISyncModule {
 				local.Teleport(pos, Quaternion.Euler(0f, yaw, 0f));
 				local.camTransform.localRotation = Quaternion.identity;
 			}
+			MPMain.LogInfo($"[GhostSync] revive: teleport hasPos={hasPos} pos={pos} {HandsState(local)}");
 			local.ResetCameraInterpolation();
 		} catch (Exception ex) {
 			MPMain.LogError($"[GhostSync] revive teleport: {ex}");
 		}
 
 		ReviveUI.Refresh();
-		MPMain.LogInfo("[GhostSync] local player revived");
+		MPMain.LogInfo($"[GhostSync] local player revived: {HandsState(local)} {GameFlags()} pos={local.transform.position}");
 	}
 
 	/// <summary>Original disk wipe rules (CL_SaveManager.LoadSave, disk branch) without a world reload.</summary>
