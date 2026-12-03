@@ -73,7 +73,12 @@ public class PropSync : Singleton<PropSync>, ISyncModule {
 		var entry = new Entry { Prop = prop, Rb = rb, Owner = MPSteamworks.Instance.HostSteamId };
 		_props[key] = entry;
 		Apply(entry);
+		if (prop.hideOnKill) prop.onKill.AddListener(() => BreakSync.Send(prop));
 	}
+
+	/// <summary>The hideable prop with this key, for a remote break (BreakSync).</summary>
+	internal GameObject BreakableObjectOf(ulong key) =>
+		_props.TryGetValue(key, out var e) && e.Prop != null ? e.Prop.gameObject : null;
 
 	/// <summary>Local player grabbed a prop (Patch_PropSync_Interact).</summary>
 	internal void OnLocalInteract(CL_Prop prop) {

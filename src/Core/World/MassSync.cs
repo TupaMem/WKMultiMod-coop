@@ -452,6 +452,9 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 				case PropSync.KIND_CLAIM:
 					PropSync.Instance.HandlePacket(senderId, kind, reader);
 					return;
+				case BreakSync.KIND_BREAK:
+					BreakSync.Handle(reader);
+					return;
 				case KIND_STATE:
 				case KIND_PROGRESS:
 				case KIND_EVENT:

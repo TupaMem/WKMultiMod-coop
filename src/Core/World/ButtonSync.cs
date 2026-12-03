@@ -37,7 +37,6 @@ public static class ButtonSync {
 		&& b.GetComponentInParent<ENV_VendingMachine>(true) == null
 		&& b.GetComponentInParent<ENV_Vendor_Event>(true) == null
 		&& b.GetComponentInParent<ENV_Vendor_Disk>(true) == null
-		&& b.GetComponentInParent<ENV_RationVendor>(true) == null
 		&& b.GetComponentInParent<ENV_ATM>(true) == null
 		&& b.GetComponentInParent<ENV_Recycler>(true) == null
 		&& b.GetComponentInParent<ENV_Barterer>(true) == null
