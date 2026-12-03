@@ -178,7 +178,7 @@ public class WalletSync : Singleton<WalletSync>, ISyncModule {
 
 	/// <summary>Local spend or gain while in a team wallet. Returns false to run the vanilla personal wallet.</summary>
 	internal bool TryRouteLocal(int delta) {
-		if (!LocalInTeam || delta == 0) return false;
+		if (!LocalInTeam || delta == 0 || !MPCore.IsInLobby) return false;
 		string key = CoopTeams.KeyOf(MPSteamworks.UserSteamId);
 		if (MPSteamworks.IsHost) {
 			HostApply(key, delta);

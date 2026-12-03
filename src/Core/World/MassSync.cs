@@ -1174,9 +1174,9 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 	}
 
 	/// <summary>True if a fresh progress report says this player is on a shortcut in another coordinate frame.</summary>
-	internal bool IsSeparate(IDType id) =>
+	internal bool IsSeparate(IDType id, float maxAge = PROGRESS_STALE) =>
 		_progress.TryGetValue(id, out var report)
-		&& Time.unscaledTime - report.Time <= PROGRESS_STALE
+		&& Time.unscaledTime - report.Time <= maxAge
 		&& report.Separate;
 
 	/// <summary>True if a fresh progress report says this player runs a locked-out phantom mass.</summary>

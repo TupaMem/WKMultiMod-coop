@@ -32,6 +32,8 @@ public class SiloDoorSync : Singleton<SiloDoorSync>, ISyncModule {
 	private const string CLOSE_TRIGGER = "Close Trigger";
 	private const string FAILURE_TRIGGER = "FailuretoAscendTrigger";
 	private const float PASSED_MARGIN = 2f;
+	// a remote shortcut flag older than this is not trusted: the door waits for that player instead of closing on them
+	private const float SHORTCUT_FRESH = 1.5f;
 
 	// local doors already reported to the host in this scene
 	private readonly HashSet<ulong> _reported = new();
@@ -223,7 +225,7 @@ public class SiloDoorSync : Singleton<SiloDoorSync>, ISyncModule {
 				if (player != null && player.transform.position.y > doorY + PASSED_MARGIN) continue;
 				return false;
 			}
-			if (MassSync.Instance.IsSeparate(id)) continue;
+			if (MassSync.Instance.IsSeparate(id, SHORTCUT_FRESH)) continue;
 			// the reported level is reliable even when the remote model is stale or not loaded
 			if (doorLevel >= 0 && MassSync.Instance.TryGetOrdinal(id, out int theirs) && theirs != doorLevel) {
 				if (theirs > doorLevel) continue;
@@ -251,7 +253,7 @@ public class SiloDoorSync : Singleton<SiloDoorSync>, ISyncModule {
 				string why = crossed.Contains(id) ? "crossed"
 					: IsDead(id) ? "dead"
 					: GhostSync.IsOutOfRun(id) ? "out of run"
-					: id != MPSteamworks.UserSteamId && MassSync.Instance.IsSeparate(id) ? "shortcut"
+					: id != MPSteamworks.UserSteamId && MassSync.Instance.IsSeparate(id, SHORTCUT_FRESH) ? "shortcut"
 					: "above/unknown";
 				parts.Add($"{id}:{why}");
 			}
