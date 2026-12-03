@@ -43,7 +43,9 @@ public static class ButtonSync {
 		&& b.GetComponentInParent<ENV_RoachTrader>(true) == null
 		&& b.GetComponentInParent<ENV_RhoAltar>(true) == null
 		&& b.GetComponentInParent<ENV_ArtifactDevice>(true) == null
-		&& !IsComputerControl(b);
+		&& !IsComputerControl(b)
+		// toggles send their state (DeviceSync): replaying the press would run their events twice
+		&& b is not CL_ToggleButton;
 
 	/// <summary>
 	/// A key of a computer console: its event starts the desktop (OS_Computer_Interface.ActivateComputer), which moves and

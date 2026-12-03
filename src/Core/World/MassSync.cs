@@ -455,6 +455,11 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 				case BreakSync.KIND_BREAK:
 					BreakSync.Handle(reader);
 					return;
+				case DeviceSync.KIND_DOOR:
+				case DeviceSync.KIND_TOGGLE:
+				case DeviceSync.KIND_LEVER:
+					DeviceSync.Instance.HandlePacket(senderId, kind, reader);
+					return;
 				case KIND_STATE:
 				case KIND_PROGRESS:
 				case KIND_EVENT:
