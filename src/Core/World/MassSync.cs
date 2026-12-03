@@ -469,6 +469,12 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 				case SequenceSync.KIND_SEQUENCE:
 					SequenceSync.HandlePacket(reader);
 					return;
+				case DenizenVisualSync.KIND_BARNACLE:
+				case DenizenVisualSync.KIND_BARNACLE_VOMIT:
+				case DenizenVisualSync.KIND_TURRET_AIM:
+				case DenizenVisualSync.KIND_TURRET_SHOT:
+					DenizenVisualSync.Instance.HandlePacket(senderId, kind, reader);
+					return;
 				case KIND_STATE:
 				case KIND_PROGRESS:
 				case KIND_EVENT:
