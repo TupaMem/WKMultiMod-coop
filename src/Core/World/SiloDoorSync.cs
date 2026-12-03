@@ -39,6 +39,8 @@ public class SiloDoorSync : Singleton<SiloDoorSync>, ISyncModule {
 	private readonly Dictionary<ulong, HashSet<IDType>> _passed = new();
 	// host: world height of each door, used to treat players already above it as passed (shortcut merge, teleport)
 	private readonly Dictionary<ulong, float> _doorY = new();
+	// host: level ordinal of each door; players in an earlier level have not passed it
+	private readonly Dictionary<ulong, int> _doorLevel = new();
 	// doors closed in this run; kept across scene loads so a reloaded door closes on first touch too
 	private readonly HashSet<ulong> _closed = new();
 
@@ -66,6 +68,7 @@ public class SiloDoorSync : Singleton<SiloDoorSync>, ISyncModule {
 		_reported.Clear();
 		_passed.Clear();
 		_doorY.Clear();
+		_doorLevel.Clear();
 		EndPhantom();
 	}
 
@@ -132,15 +135,17 @@ public class SiloDoorSync : Singleton<SiloDoorSync>, ISyncModule {
 			return;
 		}
 		if (!_reported.Add(key)) return;
-		if (MPSteamworks.IsHost) HandleCross(MPSteamworks.UserSteamId, key, zone.transform.position.y);
-		else SendCross(key, zone.transform.position.y);
+		int level = SeedSplit.Instance.OrdinalOf(zone.GetComponentInParent<M_Level>(true));
+		if (MPSteamworks.IsHost) HandleCross(MPSteamworks.UserSteamId, key, zone.transform.position.y, level);
+		else SendCross(key, zone.transform.position.y, level);
 	}
 
-	private static void SendCross(ulong key, float doorY) {
+	private static void SendCross(ulong key, float doorY, int level) {
 		var writer = GetWriter(MPSteamworks.UserSteamId, MPSteamworks.Instance.HostSteamId, PacketType.WorldStateSync);
 		writer.Put(MassSync.KIND_DOOR_CROSS);
 		writer.Put(key);
 		writer.Put(doorY);
+		writer.Put(level);
 		MPSteamworks.Instance.SendToHost(writer, SendType.Reliable);
 	}
 
@@ -149,7 +154,7 @@ public class SiloDoorSync : Singleton<SiloDoorSync>, ISyncModule {
 	#region[Packets]
 
 	/// <summary>Host: a player reports passing a door; closes it once every living main-route player has passed.</summary>
-	public void HandleCross(IDType playerId, ulong key, float reportedY) {
+	public void HandleCross(IDType playerId, ulong key, float reportedY, int level) {
 		if (!MPSteamworks.IsHost || key == 0) return;
 		if (_closed.Contains(key)) {
 			// a player that joined or reloaded after the close missed the broadcast; tell them now
@@ -157,6 +162,7 @@ public class SiloDoorSync : Singleton<SiloDoorSync>, ISyncModule {
 			return;
 		}
 		if (!_doorY.TryGetValue(key, out float doorY)) _doorY[key] = doorY = reportedY;
+		if (level >= 0) _doorLevel[key] = level;
 		if (!_passed.TryGetValue(key, out var crossed)) _passed[key] = crossed = new HashSet<IDType>();
 		crossed.Add(playerId);
 		TryClose(key);
@@ -174,7 +180,7 @@ public class SiloDoorSync : Singleton<SiloDoorSync>, ISyncModule {
 
 	private void TryClose(ulong key) {
 		if (!_passed.TryGetValue(key, out var crossed) || !_doorY.TryGetValue(key, out float doorY)) return;
-		if (!AllLivingPassed(crossed, doorY)) return;
+		if (!AllLivingPassed(crossed, doorY, _doorLevel.TryGetValue(key, out int doorLevel) ? doorLevel : -1)) return;
 		LogCloseReasons(crossed, doorY);
 		_closed.Add(key);
 		CloseLocal(key);
@@ -199,7 +205,7 @@ public class SiloDoorSync : Singleton<SiloDoorSync>, ISyncModule {
 		MPSteamworks.Instance.SendToPeer(target, writer, SendType.Reliable);
 	}
 
-	private bool AllLivingPassed(HashSet<IDType> crossed, float doorY) {
+	private bool AllLivingPassed(HashSet<IDType> crossed, float doorY, int doorLevel) {
 		var remote = RPManager.Instance.Players;
 		foreach (var id in MPSteamworks.Instance.MemberIDs) {
 			if (crossed.Contains(id)) continue;
@@ -209,10 +215,20 @@ public class SiloDoorSync : Singleton<SiloDoorSync>, ISyncModule {
 			if (id == MPSteamworks.UserSteamId) {
 				if (MassSync.LocalOwnership) continue;
 				var player = ENT_Player.GetPlayer();
+				int own = MassSync.LocalOrdinal();
+				if (doorLevel >= 0 && own >= 0 && own != doorLevel) {
+					if (own > doorLevel) continue;
+					return false;
+				}
 				if (player != null && player.transform.position.y > doorY + PASSED_MARGIN) continue;
 				return false;
 			}
 			if (MassSync.Instance.IsSeparate(id)) continue;
+			// the reported level is reliable even when the remote model is stale or not loaded
+			if (doorLevel >= 0 && MassSync.Instance.TryGetOrdinal(id, out int theirs) && theirs != doorLevel) {
+				if (theirs > doorLevel) continue;
+				return false;
+			}
 			// no model yet (still loading): its position is unknown, so it must not block the door forever
 			if (!remote.TryGetValue(id, out var container) || container == null
 				|| !container.IsModelReady || container.PlayerObject == null) continue;

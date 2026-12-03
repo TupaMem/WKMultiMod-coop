@@ -406,7 +406,7 @@ Active配置项控制玩家造成的伤害倍率 (信号枪灼烧除外)
 			"控制由你开启的房间是否默认可以绑定或天赋同步");
 
 		_enemysync = config.Bind<bool>(
-			"LobbyRule", "enemysync", false,
+			"LobbyRule", "enemysync coop", true,
 			"Controls whether enemies synchronization is enabled by LobbyRule in lobby you host.\n" +
 			"控制由你开启的房间是否默认可以生物同步");
 

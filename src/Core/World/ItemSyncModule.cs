@@ -912,6 +912,9 @@ public class DroppedItemModule : Singleton<DroppedItemModule>, ISyncModule {
 	/// 向全网广播创建物品.
 	/// 接收函数: <see cref="HandleDropCreate"/>
 	/// </summary>
+	/// <summary>Peer that must not receive the drop being created (the item is stuck in that player).</summary>
+	public static ulong ExcludedPeer;
+
 	private void BroadcastDropCreate(NetworkedItem identity, Item_Object itemObject, Vector3 velocity) {
 		if (identity == null || itemObject == null || identity.networkId == 0) return;
 
@@ -926,6 +929,7 @@ public class DroppedItemModule : Singleton<DroppedItemModule>, ISyncModule {
 		// 仅广播给物品同步队伍的玩家
 		var playerIds = RPManager.Instance.GetPlayersMatchingRule(RuleType.SyncDropItem, true);
 		foreach (var targetId in playerIds)
+			if (targetId != ExcludedPeer)
 			MPSteamworks.Instance.SendToPeer(targetId, writer, SendType.Reliable);
 	}
 

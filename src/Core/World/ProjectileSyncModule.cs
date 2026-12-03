@@ -177,6 +177,7 @@ public class ProjectileSyncModule : Singleton<ProjectileSyncModule>, ISyncModule
 		_batchBuffer.Clear();
 		_localSnapshotCache.Clear();
 		_pendingRemoveSnapshots.Clear();
+		_stuckInPlayer.Clear();
 	}
 
 	#endregion
@@ -250,6 +251,7 @@ public class ProjectileSyncModule : Singleton<ProjectileSyncModule>, ISyncModule
 				if (invalid != null) _snapshotProjectile.Remove(invalid);
 			}
 			_pendingRemoveSnapshots.Clear();
+			_stuckInPlayer.Clear();
 		}
 
 		if (_scanIndex >= _localSnapshotCache.Count) {
@@ -410,6 +412,8 @@ public class ProjectileSyncModule : Singleton<ProjectileSyncModule>, ISyncModule
 	public void OnCreateHitEffect(Projectile projectile, ref RaycastHit hit, HitEffect effect) {
 		if (projectile == null || ApplyingRemoteState || !IsEnabled
 			|| !MPCore.CanSync || _remoteProjectile.Contains(projectile)) return;
+		ulong victim = HitPlayer(hit);
+		if (victim != 0) _stuckInPlayer[projectile] = victim;
 		BroadcastCreateHitEffect(projectile, ref hit, projectile.customHitEffects.IndexOf(effect));
 		if (projectile is Projectile_ReturnRebar rebar 
 			&& rebar.TryGetComponent<NetworkedProjectile>(out var identity)) {
@@ -464,7 +468,13 @@ public class ProjectileSyncModule : Singleton<ProjectileSyncModule>, ISyncModule
 		var dropObj = clone.GetDropObject(true);
 		if (dropObj == null) return;
 		// 先通知掉落物模块创建同步对象
-		DroppedItemModule.Instance?.NotifyLocalDrop(dropObj);
+		// an item stuck in a player is not created on that player's machine
+		DroppedItemModule.ExcludedPeer = _stuckInPlayer.TryGetValue(projectile, out var victim) ? victim : 0;
+		try {
+			DroppedItemModule.Instance?.NotifyLocalDrop(dropObj);
+		} finally {
+			DroppedItemModule.ExcludedPeer = 0;
+		}
 		// 通知其他客户端结束对应的远程投射物
 		BroadcastParentHitItem(projectile);
 	}
@@ -533,6 +543,7 @@ public class ProjectileSyncModule : Singleton<ProjectileSyncModule>, ISyncModule
 		writer.Put(hit.point);
 		writer.Put(hit.normal);
 		writer.Put(effectIndex);
+		writer.Put(HitPlayer(hit));
 		MPSteamworks.Instance.Broadcast(writer, SendType.Reliable);
 	}
 
@@ -652,8 +663,14 @@ public class ProjectileSyncModule : Singleton<ProjectileSyncModule>, ISyncModule
 		Vector3 hitPositon = reader.GetVector3();
 		Vector3 hitNormal = reader.GetVector3();
 		int effectIndex = reader.GetInt();
+		ulong victim = reader.GetULong();
 		// 查找对应投射物
 		var key = new NetworkObjectId(senderId, uniqueId);
+		// the player that was hit neither sees nor interacts with what sticks in them
+		if (victim == MPSteamworks.UserSteamId) {
+			DestroyRemoteProjectile(key);
+			return;
+		}
 		if (!_remoteProjectileDic.TryGetValue(key, out var projectile) || projectile == null) return;
 		// 重设数据
 		projectile.transform.SetPositionAndRotation(position, rotation);
@@ -682,6 +699,8 @@ public class ProjectileSyncModule : Singleton<ProjectileSyncModule>, ISyncModule
 		}
 		// 特性贴花置空 避免异常导致投射物析构失败
 		if (effect.decal != null && hit.collider == null) effect.decal = null;
+		// the vanilla method parents a surviving projectile to hit.collider and throws without one
+		if (hit.collider == null) projectile.softParentProjectileOnHit = false;
 		var del = (Action<RaycastHit, HitEffect>)Delegate.CreateDelegate(
 			typeof(Action<RaycastHit, HitEffect>),
 			projectile,// 目标实例
@@ -1069,6 +1088,12 @@ public class ProjectileSyncModule : Singleton<ProjectileSyncModule>, ISyncModule
 	#endregion
 
 	#region[工具函数]
+
+	private readonly Dictionary<Projectile, ulong> _stuckInPlayer = new();
+
+	/// <summary>Steam id of the remote player whose model was hit, or 0.</summary>
+	private static ulong HitPlayer(RaycastHit hit) =>
+		hit.collider != null ? hit.collider.GetComponentInParent<RemotePlayer>()?.playerId ?? 0 : 0;
 
 	private void DestroyRemoteProjectile(NetworkObjectId key) {
 		if (!_remoteProjectileDic.TryGetValue(key, out var projectile))return;

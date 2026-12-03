@@ -173,6 +173,9 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 
 	public static bool InZoneTrigger => _zoneDepth > 0;
 
+	/// <summary>A trigger zone is firing because a remote player's model touched it on this machine.</summary>
+	public static bool InRemoteModelZone => _zoneDepth > 0 && _zoneRemoteModel;
+
 	// the zone currently firing on this machine
 	private static UT_TriggerZone? _zone;
 	private static bool _zoneEnter;
@@ -386,6 +389,7 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 		// The shared mass survives the host's own level loads: keep _state/_hasState and only drop transient data.
 		_progress.Clear();
 		_seenEvents.Clear();
+		ButtonSync.Clear();
 		_teamZones.Clear();
 		_timerSeen.Clear();
 		_pendingRaise = null;
@@ -437,6 +441,10 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 					return;
 				case SeedSplit.KIND_ROACH_KILL:
 					SeedSplit.HandleRoachKill(reader);
+					return;
+				case ButtonSync.KIND_PRESS:
+				case ButtonSync.KIND_HOLD_DONE:
+					ButtonSync.Handle(kind, reader);
 					return;
 				case KIND_STATE:
 				case KIND_PROGRESS:
@@ -525,7 +533,8 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 			if (kind == KIND_DOOR_CROSS) {
 				if (!MPSteamworks.IsHost) return;
 				ulong doorKey = reader.GetULong();
-				SiloDoorSync.Instance.HandleCross(senderId, doorKey, reader.GetFloat());
+				float doorY = reader.GetFloat();
+				SiloDoorSync.Instance.HandleCross(senderId, doorKey, doorY, reader.GetInt());
 				return;
 			}
 			if (kind == KIND_DOOR_CLOSE) {
@@ -588,7 +597,9 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 	/// </summary>
 	public bool BeforeControllerEvent(UT_GooController controller, MethodBase method, object[] args) {
 		if (!Active) return true;
-		if (InZoneTrigger && _zoneRemoteModel) return false;
+		if (InRemoteModelZone) return false;
+		// a replayed button press: the presser already forwarded this event
+		if (ButtonSync.Applying) return false;
 		byte source = SOURCE_DELIBERATE;
 		ulong zoneKey = 0;
 		if (InZoneTrigger && _zone != null) {
@@ -1143,7 +1154,15 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 		return level != null ? SeedSplit.Instance.OrdinalOf(level) : -1;
 	}
 
-	private static int LocalOrdinal() {
+	/// <summary>Level ordinal from the player's latest progress report.</summary>
+	internal bool TryGetOrdinal(IDType id, out int ordinal) {
+		ordinal = -1;
+		if (!_progress.TryGetValue(id, out var report) || Time.unscaledTime - report.Time > PROGRESS_STALE) return false;
+		ordinal = report.Ordinal;
+		return ordinal >= 0;
+	}
+
+	internal static int LocalOrdinal() {
 		if (!WorldLoader.initialized || WorldLoader.instance == null) return -1;
 		var level = WorldLoader.GetCurrentLevelFromBounds()?.GetLevel();
 		if (level != null) {
