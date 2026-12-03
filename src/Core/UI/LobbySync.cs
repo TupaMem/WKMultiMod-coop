@@ -869,7 +869,7 @@ public class LobbySync : MonoSingleton<LobbySync> {
 			if (status != null) {
 				status.text = Localization.Get(ready ? "LobbySync.StatusReady" : "LobbySync.StatusNotReady");
 				status.color = Color.white;
-				var band = status.GetComponent<Image>();
+				var band = card.transform.Find("StatusBand")?.GetComponent<Image>();
 				if (band != null) band.color = ready ? new Color(0.16f, 0.5f, 0.24f, 0.95f) : new Color(0.5f, 0.16f, 0.14f, 0.95f);
 			}
 
@@ -947,10 +947,13 @@ public class LobbySync : MonoSingleton<LobbySync> {
 		name.enableWordWrapping = false;
 		name.overflowMode = TextOverflowModes.Overflow; // Ellipsis hid the line: the rect was shorter than the line height
 
+		// the coloured band is its own object under the label: one object cannot carry two graphics
+		var bandGo = new GameObject("StatusBand", typeof(RectTransform), typeof(Image));
+		bandGo.transform.SetParent(go.transform, false);
+		bandGo.GetComponent<Image>().raycastTarget = false;
+		PlaceBelow((RectTransform)bandGo.transform, AVATAR_PX + 26f, 16f);
 		var status = NewText("Status", go.transform, font, 12.75f, Color.white, TextAlignmentOptions.Center);
 		status.fontStyle = FontStyles.Bold;
-		var band = status.gameObject.AddComponent<Image>();
-		band.raycastTarget = false;
 		PlaceBelow((RectTransform)status.transform, AVATAR_PX + 26f, 16f);
 
 		return go;
