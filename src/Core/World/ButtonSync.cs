@@ -43,7 +43,20 @@ public static class ButtonSync {
 		&& b.GetComponentInParent<ENV_Barterer>(true) == null
 		&& b.GetComponentInParent<ENV_RoachTrader>(true) == null
 		&& b.GetComponentInParent<ENV_RhoAltar>(true) == null
-		&& b.GetComponentInParent<ENV_ArtifactDevice>(true) == null;
+		&& b.GetComponentInParent<ENV_ArtifactDevice>(true) == null
+		&& !IsComputerControl(b);
+
+	/// <summary>
+	/// A key of a computer console: its press starts the desktop, which moves and locks the presser at the seat, so only
+	/// the presser runs it. The console's OS_Manager is in the button's own prop (checked two levels up).
+	/// </summary>
+	private static bool IsComputerControl(Component b) {
+		var t = b.transform;
+		for (int i = 0; i < 2 && t != null; i++, t = t.parent) {
+			if (t.GetComponentInChildren<OS_Manager>(true) != null) return true;
+		}
+		return false;
+	}
 
 	internal static void Send(byte kind, Component button) {
 		if (Applying || !MPCore.CanSync || MassSync.InRemoteModelZone || !IsShared(button)) return;
