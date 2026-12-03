@@ -56,6 +56,7 @@ public class DenizenVisualSync : Singleton<DenizenVisualSync>, ISyncModule {
 	private static readonly AccessTools.FieldRef<Barnacle_Tongue_Basic, Vector3> GrabLocalRef = AccessTools.FieldRefAccess<Barnacle_Tongue_Basic, Vector3>("grabbedLocalPosition");
 	private static readonly AccessTools.FieldRef<Barnacle_Tongue_Basic, float> PullRef = AccessTools.FieldRefAccess<Barnacle_Tongue_Basic, float>("pullStrength");
 	private static readonly AccessTools.FieldRef<RemotePlayer, Vector3> RemoteVelocityRef = AccessTools.FieldRefAccess<RemotePlayer, Vector3>("_velocity");
+	private static readonly AccessTools.FieldRef<Barnacle_Tongue_Basic, CL_Handhold> HandholdRef = AccessTools.FieldRefAccess<Barnacle_Tongue_Basic, CL_Handhold>("tongueHandhold");
 	private static readonly AccessTools.FieldRef<DEN_Barnacle, bool> EatingRef = AccessTools.FieldRefAccess<DEN_Barnacle, bool>("eating");
 	private static readonly AccessTools.FieldRef<DEN_Turret, float> ShootTimeRef = AccessTools.FieldRefAccess<DEN_Turret, float>("shootTime");
 	private static readonly AccessTools.FieldRef<DEN_Turret, float> SpreadRef = AccessTools.FieldRefAccess<DEN_Turret, float>("spreadMult");
@@ -370,6 +371,18 @@ public class DenizenVisualSync : Singleton<DenizenVisualSync>, ISyncModule {
 	/// <summary>Owner: the tongue retracted (let go, cut), so the remote player it held is let go too.</summary>
 	internal void OnTongueRetract(Barnacle_Tongue_Basic tongue) => _remoteHolds.Remove(tongue);
 
+	/// <summary>
+	/// The grab ends: the tongue's handhold gets its default multipliers back. The vanilla PullTarget sets jumpMult to 0 while the
+	/// player is above the tongue, and only the next pull restores it (the reaching branch resets climbMult alone), so jumping
+	/// stayed blocked when the player took hold of the tongue again.
+	/// </summary>
+	internal static void ResetHandhold(Barnacle_Tongue_Basic tongue) {
+		var handhold = HandholdRef(tongue);
+		if (handhold == null) return;
+		handhold.climbMult = 1f;
+		handhold.jumpMult = 1f;
+	}
+
 	private void EndLocalHold(Barnacle_Tongue_Basic tongue) {
 		_localHolds.Remove(tongue);
 		_releasedAt[tongue] = Time.time;
@@ -586,7 +599,16 @@ public static class Patch_DenizenVisual_TongueUpdate {
 /// <summary>The owner's tongue retracts (let go or cut): its remote hold ends, and the grabbed player's copy sees it in the state.</summary>
 [HarmonyPatch(typeof(Barnacle_Tongue_Basic), nameof(Barnacle_Tongue_Basic.Retract))]
 public static class Patch_DenizenVisual_TongueRetract {
-	private static void Postfix(Barnacle_Tongue_Basic __instance) => DenizenVisualSync.Instance.OnTongueRetract(__instance);
+	private static void Postfix(Barnacle_Tongue_Basic __instance) {
+		DenizenVisualSync.ResetHandhold(__instance);
+		DenizenVisualSync.Instance.OnTongueRetract(__instance);
+	}
+}
+
+/// <summary>A dropped tongue (its barnacle died, or the grab was dropped) ends the grab the same way.</summary>
+[HarmonyPatch(typeof(Barnacle_Tongue_Basic), nameof(Barnacle_Tongue_Basic.DropTarget))]
+public static class Patch_DenizenVisual_TongueDrop {
+	private static void Postfix(Barnacle_Tongue_Basic __instance) => DenizenVisualSync.ResetHandhold(__instance);
 }
 
 /// <summary>The owner's scan skips a remote player: his machine grabs him.</summary>
