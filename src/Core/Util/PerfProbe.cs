@@ -1,3 +1,4 @@
+using System;
 using System.Diagnostics;
 using System.Text;
 using UnityEngine;
@@ -18,6 +19,7 @@ public static class PerfProbe {
 
 	private static readonly StringBuilder _notes = new();
 	private static float _lastLog = -LOG_INTERVAL;
+	private static int _lastGcCount;
 
 	/// <summary>Incoming network messages waiting for the mod, set once per frame by the network layer.</summary>
 	public static int NetQueue;
@@ -42,7 +44,9 @@ public static class PerfProbe {
 		if (frameMs >= SPIKE_MS && Time.unscaledTime - _lastLog >= LOG_INTERVAL) {
 			_lastLog = Time.unscaledTime;
 			string notes = _notes.Length > 0 ? _notes.ToString() : "no mod work above the threshold";
-			MPMain.LogInfo($"[MP Perf] frame {frameMs:F0} ms, net queue {NetQueue}: {notes}");
+			int gc = GC.CollectionCount(0);
+			MPMain.LogInfo($"[MP Perf] frame {frameMs:F0} ms, net queue {NetQueue}, gc {gc - _lastGcCount}, heap {GC.GetTotalMemory(false) / 1048576} MB: {notes}");
+			_lastGcCount = gc;
 		}
 		_notes.Clear();
 	}

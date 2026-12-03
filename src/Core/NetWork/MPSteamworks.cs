@@ -463,10 +463,13 @@ public class MPSteamworks : MonoSingleton<MPSteamworks>, ISocketManager {
 		while (processedCount < maxMessagesPerFrame && !OverBudget(budgetStart, budgetMs) && _messageQueue.TryDequeue(out var message)) {
 			try {
 				// 使用 ArraySegment 包装
+				long msgStart = System.Diagnostics.Stopwatch.GetTimestamp();
 				var segment = new ArraySegment<byte>(message.Data, 0, message.Length);
 
 				// 触发总线
 				EventBusNet.NotifyReceive(message.SenderId, segment);
+				double msgMs = (System.Diagnostics.Stopwatch.GetTimestamp() - msgStart) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+				if (msgMs > 2.0) WKMPMod.Util.PerfProbe.Note("message " + message.Length + " bytes", msgMs);
 
 				processedCount++;
 			} catch (Exception ex) {
