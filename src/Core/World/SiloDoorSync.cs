@@ -47,7 +47,7 @@ public class SiloDoorSync : Singleton<SiloDoorSync>, ISyncModule {
 	private readonly HashSet<ulong> _closed = new();
 
 	private UT_TriggerZone? _phantomZone;
-	private readonly TickTimer _recheckTick = new TickTimer(1f, true);
+	private readonly TickTimer _recheckTick = new TickTimer(1f, true, staggered: true);
 
 	public string ModuleName => "SiloDoor";
 	public bool IsEnabled { get; set; } = true;

@@ -20,7 +20,7 @@ namespace WKMPMod.World;
 public class TimerSync : Singleton<TimerSync>, ISyncModule {
 	public const byte KIND_TIMER = 28; // ulong key, bool running, float time left, ulong fired-events mask
 
-	private const float SEND_INTERVAL = 0.2f;
+	private const float HEARTBEAT = 0.5f; // a running timer's state is re-sent this often, so a clock that drifted is corrected
 	private const float REFRESH = 2f;
 	private const float OWNER_QUIET = 3f; // seconds without a state before a non-host owner gives the timer back to the host
 
@@ -35,16 +35,22 @@ public class TimerSync : Singleton<TimerSync>, ISyncModule {
 	private readonly Dictionary<ulong, Entry> _entries = new();
 	// packet handlers find timers here: a scene search per packet would stall the frame
 	internal static readonly SyncIndex<UT_Timer> TimerIndex = new(t => KeyOf(t));
-	private readonly Dictionary<ulong, UT_Timer> _timers = new();
-	private readonly TickTimer _sendTick = new TickTimer(SEND_INTERVAL, true);
-	private readonly TickTimer _refreshTick = new TickTimer(REFRESH, true);
+	/// <summary>What this machine last sent for each timer it owns, by the timer's instance id.</summary>
+	private sealed class Sent {
+		public uint Fired;
+		public float At = -999f;
+	}
+	private readonly Dictionary<int, Sent> _sent = new();
+	/// <summary>Sync key of each timer, by instance id (a key walks the hierarchy path, so it is built once).</summary>
+	private readonly Dictionary<int, ulong> _keys = new();
+	private readonly TickTimer _refreshTick = new TickTimer(REFRESH, true, staggered: true);
 
 	public string ModuleName => "TimerSync";
 	public bool IsEnabled { get; set; } = true;
 
 	private TimerSync() { }
 
-	public void OnResetMap() { _entries.Clear(); _timers.Clear(); }
+	public void OnResetMap() { _entries.Clear(); _sent.Clear(); _keys.Clear(); }
 	public void OnLeave() => OnResetMap();
 	public void OnEnd() => OnResetMap();
 
@@ -58,7 +64,7 @@ public class TimerSync : Singleton<TimerSync>, ISyncModule {
 	/// <summary>True when this machine runs the timer's events (or when there is no session).</summary>
 	internal static bool IsOwner(UT_Timer timer) {
 		if (!MPCore.CanSync) return true;
-		return Instance.OwnerOf(KeyOf(timer)) == MPSteamworks.UserSteamId;
+		return Instance.OwnerOf(Instance.CachedKey(timer)) == MPSteamworks.UserSteamId;
 	}
 
 	private static uint FiredMask(UT_Timer timer) {
@@ -77,11 +83,11 @@ public class TimerSync : Singleton<TimerSync>, ISyncModule {
 
 	/// <summary>Takes the timer after a local start, pause, stop or reset, and tells the others.</summary>
 	internal void Claim(UT_Timer timer) {
-		ulong key = KeyOf(timer);
+		ulong key = CachedKey(timer);
 		if (!_entries.TryGetValue(key, out var e)) _entries[key] = e = new Entry();
 		e.Owner = MPSteamworks.UserSteamId;
 		e.LastFromOwner = Time.unscaledTime;
-		Send(key, timer);
+		SendRecorded(timer);
 	}
 
 	private static void Send(ulong key, UT_Timer timer) {
@@ -112,20 +118,44 @@ public class TimerSync : Singleton<TimerSync>, ISyncModule {
 		(TimerFields.IsRunning(timer), TimerFields.TimeLeft(timer), FiredMask(timer));
 
 	public void SyncUpdate(float deltaTime) {
-		if (_refreshTick.TryTick()) {
-			_timers.Clear();
-			foreach (var t in UnityEngine.Object.FindObjectsOfType<UT_Timer>(true)) _timers[KeyOf(t)] = t;
-			var host = MPSteamworks.Instance.HostSteamId;
-			foreach (var kv in _entries) {
-				if (kv.Value.Owner != host && Time.unscaledTime - kv.Value.LastFromOwner > OWNER_QUIET) kv.Value.Owner = host;
-			}
+		// only the owner reassignment runs here; the sends come from each timer's own update (OwnerTick)
+		if (!_refreshTick.TryTick()) return;
+		var host = MPSteamworks.Instance.HostSteamId;
+		foreach (var kv in _entries) {
+			if (kv.Value.Owner != host && Time.unscaledTime - kv.Value.LastFromOwner > OWNER_QUIET) kv.Value.Owner = host;
 		}
-		if (!_sendTick.TryTick() || !MPCore.CanSync) return;
-		foreach (var kv in _timers) {
-			var timer = kv.Value;
-			if (timer == null || !TimerFields.IsRunning(timer) || !IsOwner(timer)) continue;
-			Send(kv.Key, timer);
-		}
+	}
+
+	/// <summary>
+	/// Runs after the game's own update of a timer, on the machine that owns it. Sends the timer when its fired events changed,
+	/// and once per HEARTBEAT while it runs. Starts, pauses, stops and resets are sent by their own patches (Claim).
+	/// </summary>
+	internal void OwnerTick(UT_Timer timer) {
+		if (!MPCore.CanSync) return;
+		var sent = SentOf(timer);
+		bool heartbeat = TimerFields.IsRunning(timer) && Time.unscaledTime - sent.At >= HEARTBEAT;
+		if (FiredMask(timer) == sent.Fired && !heartbeat) return;
+		SendRecorded(timer);
+	}
+
+	private Sent SentOf(UT_Timer timer) {
+		int id = timer.GetInstanceID();
+		if (!_sent.TryGetValue(id, out var sent)) _sent[id] = sent = new Sent();
+		return sent;
+	}
+
+	private void SendRecorded(UT_Timer timer) {
+		var sent = SentOf(timer);
+		sent.Fired = FiredMask(timer);
+		sent.At = Time.unscaledTime;
+		Send(CachedKey(timer), timer);
+	}
+
+	/// <summary>The timer's sync key, built once per timer: the key walks the whole hierarchy path.</summary>
+	private ulong CachedKey(UT_Timer timer) {
+		int id = timer.GetInstanceID();
+		if (!_keys.TryGetValue(id, out var key)) _keys[id] = key = KeyOf(timer);
+		return key;
 	}
 
 	public void HandlePacket(IDType senderId, byte kind, DataReader reader) {
@@ -164,6 +194,11 @@ public static class Patch_TimerSync_Update {
 		if (TimerSync.IsOwner(__instance)) return true;
 		if (TimerFields.IsRunning(__instance)) TimerFields.Count(__instance, __instance.unscaledTime ? Time.unscaledDeltaTime : Time.deltaTime);
 		return false;
+	}
+
+	// the game's own update has run on the owner: sends what changed (fired events, and a heartbeat while running)
+	private static void Postfix(UT_Timer __instance) {
+		if (TimerSync.IsOwner(__instance)) TimerSync.Instance.OwnerTick(__instance);
 	}
 }
 

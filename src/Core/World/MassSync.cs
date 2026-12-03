@@ -243,9 +243,9 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 	// who simulates the shared mass: the host, or a main-route client while the host is on a shortcut
 	private IDType _ownerId;
 
-	private readonly TickTimer _stateTick = new TickTimer((int)STATE_HZ, true);
-	private readonly TickTimer _progressTick = new TickTimer((int)PROGRESS_HZ, true);
-	private readonly TickTimer _flagTick = new TickTimer(1f, true);
+	private readonly TickTimer _stateTick = new TickTimer(1f / STATE_HZ, true, staggered: true);
+	private readonly TickTimer _progressTick = new TickTimer(1f / PROGRESS_HZ, true, staggered: true);
+	private readonly TickTimer _flagTick = new TickTimer(1f, true, staggered: true);
 
 	private readonly Dictionary<IDType, Progress> _progress = new();
 	private readonly HashSet<ulong> _seenEvents = new();

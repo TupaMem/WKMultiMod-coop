@@ -44,7 +44,7 @@ public class PropSync : Singleton<PropSync>, ISyncModule {
 	}
 
 	private readonly Dictionary<ulong, Entry> _props = new();
-	private readonly TickTimer _sendTick = new TickTimer(SEND_INTERVAL, true);
+	private readonly TickTimer _sendTick = new TickTimer(SEND_INTERVAL, true, staggered: true);
 	private readonly List<ulong> _dead = new();
 	private Vector3 _lastPlayerPos;
 	private bool _havePlayerPos;

@@ -41,9 +41,9 @@ public class WalletSync : Singleton<WalletSync>, ISyncModule {
 	private const float UPGRADE_INTERVAL = 10f;
 	private const int WALLET_MAX = 999;
 
-	private readonly TickTimer _changeTick = new TickTimer(CHANGE_INTERVAL, true);
-	private readonly TickTimer _heartbeatTick = new TickTimer(HEARTBEAT_INTERVAL, true);
-	private readonly TickTimer _upgradeTick = new TickTimer(UPGRADE_INTERVAL, true);
+	private readonly TickTimer _changeTick = new TickTimer(CHANGE_INTERVAL, true, staggered: true);
+	private readonly TickTimer _heartbeatTick = new TickTimer(HEARTBEAT_INTERVAL, true, staggered: true);
+	private readonly TickTimer _upgradeTick = new TickTimer(UPGRADE_INTERVAL, true, staggered: true);
 
 	// team key -> value; owned by the host, mirrored by clients (so a migrated host knows every team)
 	private readonly Dictionary<string, int> _teams = new();

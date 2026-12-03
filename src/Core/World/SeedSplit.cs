@@ -61,7 +61,7 @@ public class SeedSplit : Singleton<SeedSplit>, ISyncModule {
 	private int _publishedMaxOrdinal = -1;
 	private string? _epochJson;
 	private EpochTable? _epochTable;
-	private readonly TickTimer _tick = new TickTimer(1f, true);
+	private readonly TickTimer _tick = new TickTimer(1f, true, staggered: true);
 
 	public string ModuleName => "SeedSplit";
 	public bool IsEnabled { get; set; } = true;

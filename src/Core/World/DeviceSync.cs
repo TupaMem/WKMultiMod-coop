@@ -59,8 +59,8 @@ public class DeviceSync : Singleton<DeviceSync>, ISyncModule {
 	private readonly Dictionary<ulong, CL_HoldLever> _levers = new();
 	private readonly Dictionary<ulong, float> _leverLastSent = new();
 	private readonly Dictionary<ulong, float> _remoteLeverTime = new();
-	private readonly TickTimer _leverTick = new TickTimer(LEVER_HZ, true);
-	private readonly TickTimer _refreshTick = new TickTimer(REFRESH, true);
+	private readonly TickTimer _leverTick = new TickTimer(LEVER_HZ, true, staggered: true);
+	private readonly TickTimer _refreshTick = new TickTimer(REFRESH, true, staggered: true);
 	// packet handlers find these by key: a scene search per packet would stall the frame
 	private readonly SyncIndex<UT_Door> _doors = new(d => KeyOf(d));
 	private readonly SyncIndex<UT_Toggle> _toggles = new(t => KeyOf(t));

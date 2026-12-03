@@ -54,7 +54,7 @@ public class GhostSync : Singleton<GhostSync>, ISyncModule {
 	private const float ALL_DEAD_DELAY = 3f;
 
 	private readonly HashSet<IDType> _ghosts = new();
-	private readonly TickTimer _stateTick = new TickTimer(STATE_INTERVAL, true);
+	private readonly TickTimer _stateTick = new TickTimer(STATE_INTERVAL, true, staggered: true);
 
 	// deaths per wallet key (team, or the player alone) in this run
 	private readonly Dictionary<string, int> _deaths = new();
@@ -62,7 +62,7 @@ public class GhostSync : Singleton<GhostSync>, ISyncModule {
 	// host: members that were seen inside this run (so a member still loading is not "out of the run")
 	private readonly HashSet<IDType> _everInRun = new();
 	private string _publishedInRun = "";
-	private readonly TickTimer _inRunTick = new TickTimer(0.5f, true);
+	private readonly TickTimer _inRunTick = new TickTimer(0.5f, true, staggered: true);
 
 	/// <summary>Member data: "1" while the member plays the run (alive or ghost), "0" once it left it.</summary>
 	public const string MEMBER_IN_RUN = "in run";

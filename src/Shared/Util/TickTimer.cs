@@ -113,7 +113,15 @@ public class TickTimer {
 	/// <summary>
 	/// 强制触发一次Tick(无论是否到达间隔时间)
 	/// </summary>
-	public void ForceTick() {
-		_lastTickTime = CurrentTime;
+public void ForceTick() {
+	_lastTickTime = CurrentTime;
+}
+
+	/// <summary>
+	/// Like the constructor above, but the first tick falls at a random point of the period, so timers created together
+	/// do not all fire in the same frame.
+	/// </summary>
+	public TickTimer(float tick, bool useUnscaledTime, bool staggered) : this(tick, useUnscaledTime) {
+		if (staggered) _lastTickTime = CurrentTime - _interval * UnityEngine.Random.value;
 	}
 }

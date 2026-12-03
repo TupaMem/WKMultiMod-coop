@@ -103,8 +103,8 @@ public class DenizenVisualSync : Singleton<DenizenVisualSync>, ISyncModule {
 	private readonly HashSet<Barnacle_Tongue_Basic> _localHolds = new();
 	// copy: when the local player last let go of a tongue
 	private readonly Dictionary<Barnacle_Tongue_Basic, float> _releasedAt = new();
-	private readonly TickTimer _sendTick = new TickTimer(SEND_INTERVAL, true);
-	private readonly TickTimer _refreshTick = new TickTimer(REFRESH, true);
+	private readonly TickTimer _sendTick = new TickTimer(SEND_INTERVAL, true, staggered: true);
+	private readonly TickTimer _refreshTick = new TickTimer(REFRESH, true, staggered: true);
 
 	public string ModuleName => "DenizenVisualSync";
 	public bool IsEnabled { get; set; } = true;
