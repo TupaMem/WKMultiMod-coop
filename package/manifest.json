@@ -1,7 +1,7 @@
 {
     "name": "WKMultiMod_coop",
     "description": "Co-op fork of WKMultiMod by Shen-X-L: shared mass, ghosts and revive, lobby, client seeds.",
-    "version_number": "1.11.10",
+    "version_number": "1.12.0",
     "dependencies": ["BepInEx-BepInExPack-5.4.2305"],
     "website_url": "https://github.com/TupaMem/WKMultiMod-coop"
 }
