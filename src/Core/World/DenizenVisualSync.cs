@@ -38,6 +38,10 @@ public class DenizenVisualSync : Singleton<DenizenVisualSync>, ISyncModule {
 	private const float SEND_INTERVAL = 0.1f;
 	private const float REFRESH = 1f;
 	private const float FOLLOW_RATE = 15f;
+	// a state is sent when it changed, or once a second as a heartbeat (the receivers' takeover timeout is 2 s)
+	private const float HEARTBEAT = 1f;
+	private const float REACH_EPS = 0.05f;  // metres a tongue tip moved since the last send
+	private const float AIM_EPS = 0.5f;     // degrees the turret gun turned since the last send
 	private const float AIM_CONE = 60f;   // degrees around the tongue, as in the vanilla FindTarget
 	// scan ranges: a held player further away ends the hold (the vanilla grab retracts at the same distance)
 	private const float HOLD_RANGE = 2f;
@@ -71,6 +75,16 @@ public class DenizenVisualSync : Singleton<DenizenVisualSync>, ISyncModule {
 	/// <summary>True while a remote state is being applied: its own visuals are not sent back.</summary>
 	public static bool Applying { get; private set; }
 
+	/// <summary>What the last barnacle packet of an owned barnacle carried.</summary>
+	private sealed class SentBarnacle {
+		public float Time;
+		public bool Eating;
+		public int Count;
+		public readonly Vector3[] Reach = new Vector3[8];
+		public readonly int[] State = new int[8];
+		public readonly Vector3[] Aim = new Vector3[8];
+	}
+
 	private sealed class BarnacleView {
 		public bool Eating;
 		public (Vector3 reach, int state, bool aiming, Vector3 aimTarget, bool latched)[] Tongues = Array.Empty<(Vector3, int, bool, Vector3, bool)>();
@@ -81,6 +95,8 @@ public class DenizenVisualSync : Singleton<DenizenVisualSync>, ISyncModule {
 	private readonly Dictionary<ulong, DEN_Turret> _turrets = new();
 	private readonly Dictionary<ulong, BarnacleView> _barnacleViews = new();
 	private readonly Dictionary<ulong, Quaternion> _gunTargets = new();
+	private readonly Dictionary<ulong, SentBarnacle> _sentBarnacles = new();
+	private readonly Dictionary<ulong, (Quaternion q, float time)> _turretSent = new();
 	// owner: tongue -> the remote player it holds (drawn to him until his Release)
 	private readonly Dictionary<Barnacle_Tongue_Basic, IDType> _remoteHolds = new();
 	// copy: tongues that hold the local player (the vanilla pull and bite run here)
@@ -101,6 +117,8 @@ public class DenizenVisualSync : Singleton<DenizenVisualSync>, ISyncModule {
 		_turrets.Clear();
 		_barnacleViews.Clear();
 		_gunTargets.Clear();
+		_sentBarnacles.Clear();
+		_turretSent.Clear();
 		_remoteHolds.Clear();
 		_localHolds.Clear();
 		_releasedAt.Clear();
@@ -120,13 +138,13 @@ public class DenizenVisualSync : Singleton<DenizenVisualSync>, ISyncModule {
 		foreach (var kv in _barnacles) {
 			var barnacle = kv.Value;
 			if (barnacle == null || barnacle.dead || IsRemote(barnacle) || !send) continue;
-			SendBarnacle(kv.Key, barnacle);
+			if (BarnacleChanged(kv.Key, barnacle)) SendBarnacle(kv.Key, barnacle);
 		}
 		foreach (var kv in _turrets) {
 			var turret = kv.Value;
 			if (turret == null || turret.dead) continue;
 			if (IsRemote(turret)) continue;
-			if (send) SendTurretAim(kv.Key, turret);
+			if (send && TurretAimChanged(kv.Key, turret)) SendTurretAim(kv.Key, turret);
 		}
 		// remote turrets: the gun turns toward the owner's aim
 		float k = 1f - Mathf.Exp(-FOLLOW_RATE * deltaTime);
@@ -158,6 +176,50 @@ public class DenizenVisualSync : Singleton<DenizenVisualSync>, ISyncModule {
 		}
 		_turrets.Clear();
 		foreach (var turret in UnityEngine.Object.FindObjectsOfType<DEN_Turret>(true)) _turrets[KeyOf(turret)] = turret;
+	}
+
+	/// <summary>
+	/// True when the barnacle's state differs from the last one sent, or the heartbeat is due. The state is recorded here,
+	/// since the caller sends it right away.
+	/// </summary>
+	private bool BarnacleChanged(ulong key, DEN_Barnacle barnacle) {
+		if (!(barnacle.tongueInterface is Barnacle_Tongue_Interface_Module_Basic basic)) return false;
+		bool eating = EatingRef(barnacle) || HoldsRemote(basic);
+		int count = Math.Min(basic.tongues.Count, 8);
+		float now = Time.unscaledTime;
+		if (_sentBarnacles.TryGetValue(key, out var last)) {
+			bool changed = now - last.Time >= HEARTBEAT || last.Count != count || last.Eating != eating;
+			for (int i = 0; !changed && i < count; i++) {
+				var t = basic.tongues[i];
+				if (Vector3.Distance(ReachRef(t), last.Reach[i]) > REACH_EPS || (int)StateRef(t) != last.State[i]
+					|| (AimingRef(t) && Vector3.Distance(AimTargetRef(t), last.Aim[i]) > REACH_EPS)) changed = true;
+			}
+			if (!changed) return false;
+		} else {
+			last = new SentBarnacle();
+			_sentBarnacles[key] = last;
+		}
+		last.Time = now;
+		last.Eating = eating;
+		last.Count = count;
+		for (int i = 0; i < count; i++) {
+			var t = basic.tongues[i];
+			last.Reach[i] = ReachRef(t);
+			last.State[i] = (int)StateRef(t);
+			last.Aim[i] = AimTargetRef(t);
+		}
+		return true;
+	}
+
+	/// <summary>True when the gun turned since the last aim sent, or the heartbeat is due.</summary>
+	private bool TurretAimChanged(ulong key, DEN_Turret turret) {
+		if (turret.turretGun == null) return false;
+		var q = turret.turretGun.localRotation;
+		float now = Time.unscaledTime;
+		if (_turretSent.TryGetValue(key, out var last) && now - last.time < HEARTBEAT && Quaternion.Angle(q, last.q) <= AIM_EPS)
+			return false;
+		_turretSent[key] = (q, now);
+		return true;
 	}
 
 	private void SendBarnacle(ulong key, DEN_Barnacle barnacle) {

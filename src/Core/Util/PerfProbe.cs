@@ -19,6 +19,9 @@ public static class PerfProbe {
 	private static readonly StringBuilder _notes = new();
 	private static float _lastLog = -LOG_INTERVAL;
 
+	/// <summary>Incoming network messages waiting for the mod, set once per frame by the network layer.</summary>
+	public static int NetQueue;
+
 	public static long Now() => Stopwatch.GetTimestamp();
 
 	public static double MsSince(long start) => (Stopwatch.GetTimestamp() - start) * 1000.0 / Stopwatch.Frequency;
@@ -39,7 +42,7 @@ public static class PerfProbe {
 		if (frameMs >= SPIKE_MS && Time.unscaledTime - _lastLog >= LOG_INTERVAL) {
 			_lastLog = Time.unscaledTime;
 			string notes = _notes.Length > 0 ? _notes.ToString() : "no mod work above the threshold";
-			MPMain.LogInfo($"[MP Perf] frame {frameMs:F0} ms: {notes}");
+			MPMain.LogInfo($"[MP Perf] frame {frameMs:F0} ms, net queue {NetQueue}: {notes}");
 		}
 		_notes.Clear();
 	}

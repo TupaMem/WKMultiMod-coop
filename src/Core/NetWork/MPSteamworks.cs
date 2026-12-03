@@ -443,10 +443,24 @@ public class MPSteamworks : MonoSingleton<MPSteamworks>, ISocketManager {
 	/// 处理消息队列: 消息队列->ReceiveSteamData总线
 	/// </summary>
 	private void ProcessMessageQueue() {
-		int processedCount = 0;
-		const int maxMessagesPerFrame = 50;
+		long perfStart = WKMPMod.Util.PerfProbe.Now();
+		ProcessMessageQueueCore();
+		WKMPMod.Util.PerfProbe.Note("network messages", WKMPMod.Util.PerfProbe.MsSince(perfStart));
+	}
 
-		while (processedCount < maxMessagesPerFrame && _messageQueue.TryDequeue(out var message)) {
+	private static bool OverBudget(long start, double ms) =>
+		(System.Diagnostics.Stopwatch.GetTimestamp() - start) * 1000.0 / System.Diagnostics.Stopwatch.Frequency > ms;
+
+	private void ProcessMessageQueueCore() {
+		int processedCount = 0;
+		// a time budget as well as a count: a backlog is worked off while frames have time, and one frame never spends
+		// more than the budget on messages (a fixed count of 50 let the queue grow without limit on slow frames)
+		const int maxMessagesPerFrame = 1000;
+		const double budgetMs = 6.0;
+		WKMPMod.Util.PerfProbe.NetQueue = _messageQueue.Count;
+		long budgetStart = System.Diagnostics.Stopwatch.GetTimestamp();
+
+		while (processedCount < maxMessagesPerFrame && !OverBudget(budgetStart, budgetMs) && _messageQueue.TryDequeue(out var message)) {
 			try {
 				// 使用 ArraySegment 包装
 				var segment = new ArraySegment<byte>(message.Data, 0, message.Length);
