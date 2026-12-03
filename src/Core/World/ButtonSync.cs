@@ -43,20 +43,8 @@ public static class ButtonSync {
 		&& b.GetComponentInParent<ENV_RoachTrader>(true) == null
 		&& b.GetComponentInParent<ENV_RhoAltar>(true) == null
 		&& b.GetComponentInParent<ENV_ArtifactDevice>(true) == null
-		&& !IsComputerControl(b)
-		// toggles send their state (DeviceSync): replaying the press would run their events twice
-		&& b is not CL_ToggleButton
-		&& !DrivesSyncedState(b);
+		&& !IsComputerControl(b);
 
-	/// <summary>A button whose events only change doors, toggles or counters: those changes are sent as state (DeviceSync).</summary>
-	private static bool DrivesSyncedState(Component b) {
-		if (b is not CL_Button button || button.activeEvent == null) return false;
-		for (int i = 0; i < button.activeEvent.GetPersistentEventCount(); i++) {
-			var target = button.activeEvent.GetPersistentTarget(i);
-			if (target is UT_Door || target is UT_Toggle || target is UT_Counter) return true;
-		}
-		return false;
-	}
 
 	/// <summary>
 	/// A key of a computer console: its event starts the desktop (OS_Computer_Interface.ActivateComputer), which moves and

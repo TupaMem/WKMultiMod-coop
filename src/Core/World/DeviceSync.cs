@@ -338,20 +338,6 @@ public static class Patch_DeviceSync_ToggleButtonPress {
 	}
 }
 
-[HarmonyPatch(typeof(UT_Counter), nameof(UT_Counter.AddCount))]
-public static class Patch_DeviceSync_Counter {
-	private static void Postfix(UT_Counter __instance) {
-		if (!DeviceSync.Applying && !ButtonSync.Applying) DeviceSync.SendCounter(__instance);
-	}
-}
-
-[HarmonyPatch(typeof(UT_Counter), nameof(UT_Counter.Reset))]
-public static class Patch_DeviceSync_CounterReset {
-	private static void Postfix(UT_Counter __instance) {
-		if (!DeviceSync.Applying && !ButtonSync.Applying) DeviceSync.SendCounter(__instance);
-	}
-}
-
 // snap events (counters, door openers) run where the lever is held, not where its angle arrives
 [HarmonyPatch(typeof(CL_HoldLever.SnapPoint), nameof(CL_HoldLever.SnapPoint.OnEnterState))]
 public static class Patch_DeviceSync_SnapEnter {
