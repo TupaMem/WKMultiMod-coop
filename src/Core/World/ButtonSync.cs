@@ -47,6 +47,7 @@ public static class ButtonSync {
 
 	internal static void Send(byte kind, Component button) {
 		if (Applying || !MPCore.CanSync || MassSync.InRemoteModelZone || !IsShared(button)) return;
+		MPMain.LogInfo($"[ButtonSync] send press {kind} {button.name}");
 		var writer = GetWriter(MPSteamworks.UserSteamId, MPProtocol.BroadcastId, PacketType.WorldStateSync);
 		writer.Put(kind);
 		writer.Put(Key(button));
@@ -58,6 +59,7 @@ public static class ButtonSync {
 		if (kind == KIND_PRESS) {
 			foreach (var button in Object.FindObjectsOfType<CL_Button>(true)) {
 				if (Key(button) != key) continue;
+				MPMain.LogInfo($"[ButtonSync] replay press {button.name}");
 				Replay(() => button.Interact());
 				return;
 			}
@@ -131,5 +133,18 @@ public static class Patch_ButtonSync_Hold {
 		} catch (Exception ex) {
 			MPMain.LogError($"[ButtonSync] hold: {ex}");
 		}
+	}
+}
+
+/// <summary>
+/// A remote press replays the button's events here, so a teleport in those events would move this client's own player
+/// too. The presser moves itself; the replay must not.
+/// </summary>
+[HarmonyPatch(typeof(UT_Teleport), nameof(UT_Teleport.Teleport), new Type[] { typeof(Transform) })]
+public static class Patch_ButtonSync_Teleport {
+	private static bool Prefix(UT_Teleport __instance) {
+		if (!ButtonSync.Applying) return true;
+		MPMain.LogInfo($"[ButtonSync] skipped teleport {__instance.name} during a remote press replay");
+		return false;
 	}
 }
