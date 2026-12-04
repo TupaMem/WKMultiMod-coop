@@ -690,9 +690,10 @@ public class LobbySync : MonoSingleton<LobbySync> {
 		foreach (var row in old) DestroyImmediate(row);
 		_ruleToggles.Clear();
 		try {
-			var template = panel.settingRoot.GetComponentInChildren<UI_GamemodeSetting>(true);
+			// the game's row prefab: a gamemode without settings has no row of its own to copy
+			var template = panel.gamemodeSettingAsset != null ? panel.gamemodeSettingAsset : FindRowPrefab();
 			if (template == null) {
-				MPMain.LogWarning("[LobbySync] no game setting row to copy for the lobby rules");
+				MPMain.LogWarning("[LobbySync] no setting row prefab for the lobby rules");
 				return;
 			}
 			AddRuleRow(panel, template, "PvP", RuleKind.Pvp, "LobbySync.RulePvp", "LobbySync.RulePvpDesc");
@@ -702,6 +703,14 @@ public class LobbySync : MonoSingleton<LobbySync> {
 		} catch (Exception ex) {
 			MPMain.LogError($"[LobbySync] lobby rules: {ex}");
 		}
+	}
+
+	/// <summary>A setting row prefab from the loaded assets, for a panel that has none assigned.</summary>
+	private static UI_GamemodeSetting? FindRowPrefab() {
+		foreach (var row in Resources.FindObjectsOfTypeAll<UI_GamemodeSetting>()) {
+			if (row != null && !row.gameObject.scene.IsValid()) return row;
+		}
+		return null;
 	}
 
 	private void AddRuleRow(UI_GamemodeScreen_Panel panel, UI_GamemodeSetting template, string name, RuleKind kind,
