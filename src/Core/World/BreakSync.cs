@@ -21,7 +21,7 @@ public static class BreakSync {
 	public const byte KIND_SCAFFOLD = 37; // ulong key, string event name: a catwalk controller played that event
 
 	internal static void Send(Component breakable) {
-		if (!MPCore.CanSync) return;
+		if (!MPCore.CanSync || ButtonSync.Applying) return; // a prop killed by a replay is already gone on the sender
 		var writer = GetWriter(MPSteamworks.UserSteamId, MPProtocol.BroadcastId, PacketType.WorldStateSync);
 		writer.Put(KIND_BREAK);
 		writer.Put(PropSync.KeyOf(breakable));
