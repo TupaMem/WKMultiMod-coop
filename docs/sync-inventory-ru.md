@@ -129,7 +129,7 @@ M1 (62 вызова), CI (19), M3 (9), M5 (6). Гермозатворы обра
 | Переработчик `ENV_Recycler` 11 | по 1–3 на регион | ❓ удаление предмета передаётся; не получают ли награду несколько клиентов |
 | Автоматы, ATM, бартер, алтарь, артефактное устройство | | 👤 (поломка автомата ✅) |
 | Прыжковые площадки 47, капканы | M2, M4, M5 | ❓ см. раздел 1 |
-| `ENV_Flashflower` 11, `ENV_TickEggSack` 17, орхидеи `ENV_SignalOrchid_VineFlower` 56 | M5, CI | ❌ урон и рост локальны |
+| `ENV_Flashflower` 11, `ENV_TickEggSack` 17, орхидеи `ENV_SignalOrchid_VineFlower` 56 | M5, CI | `ENV_Flashflower`, `ENV_TickEggSack`: ❌ урон локален; орхидеи: 🟡 смерть цветка и рост лозы повторяются у остальных (`CallSync`), в игре не проверено |
 | `UT_SoftParentZone` 56, порталы, разломы | M6, S4, M3 | ❓ зависят от того, что их двигает |
 | Скриптовые сцены `Sequence_Core_Eraser`, `Sequence_GantryFight` | M6 | ❌ / 🟡 |
 | Враги (`Denizen`, `AIGameEntity`) | все | ✅ `EnemySync` |
