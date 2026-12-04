@@ -164,6 +164,8 @@ public class MPCore : MonoSingleton<MPCore> {
 	}
 
 	void Update() {
+		// before the init gate: a member that quits to the menu is not initialized there, and must still publish that it left
+		GhostSync.PublishRunFlag();
 		if (!IsInitialized || !IsInLobby) return;
 
 		// 定期检查玩家数量和连接状态,修复异常状态

@@ -63,6 +63,7 @@ public class GhostSync : Singleton<GhostSync>, ISyncModule {
 	private readonly HashSet<IDType> _everInRun = new();
 	private string _publishedInRun = "";
 	private readonly TickTimer _inRunTick = new TickTimer(0.5f, true, staggered: true);
+	private readonly TickTimer _runFlagTick = new TickTimer(0.5f, true, staggered: true);
 
 	/// <summary>Member data: "1" while the member plays the run (alive or ghost), "0" once it left it.</summary>
 	public const string MEMBER_IN_RUN = "in run";
@@ -284,14 +285,26 @@ public class GhostSync : Singleton<GhostSync>, ISyncModule {
 		EventBusNet.OnLobbyHostChanged += OnLobbyHostChanged;
 	}
 
+	/// <summary>
+	/// Publishes this member's in-run flag. MPCore calls it every frame: on the menu ReadyUpdate does not run,
+	/// and a member that quit mid-run must still say it left the run.
+	/// </summary>
+	public static void PublishRunFlag() {
+		if (!MPCore.IsInLobby || !Instance._runFlagTick.TryTick()) return;
+		try {
+			string inRun = CL_GameManager.gMan != null && !CL_GameManager.runHasEnded ? "1" : "0";
+			if (inRun != Instance._publishedInRun || MPSteamworks.Instance.GetMemberData(MPSteamworks.UserSteamId, MEMBER_IN_RUN) != inRun) {
+				Instance._publishedInRun = inRun;
+				MPSteamworks.Instance.SetMemberData(MEMBER_IN_RUN, inRun);
+			}
+		} catch (Exception ex) {
+			MPMain.LogError($"[GhostSync] in-run flag: {ex}");
+		}
+	}
+
 	public void ReadyUpdate(float deltaTime) {
 		if (!MPCore.IsInLobby || !_inRunTick.TryTick()) return;
 		try {
-			string inRun = CL_GameManager.gMan != null && !CL_GameManager.runHasEnded ? "1" : "0";
-			if (inRun != _publishedInRun || MPSteamworks.Instance.GetMemberData(MPSteamworks.UserSteamId, MEMBER_IN_RUN) != inRun) {
-				_publishedInRun = inRun;
-				MPSteamworks.Instance.SetMemberData(MEMBER_IN_RUN, inRun);
-			}
 			if (!MPSteamworks.IsHost || CL_GameManager.gMan == null) return;
 			foreach (var id in MPSteamworks.Instance.MemberIDs) {
 				if (MPSteamworks.Instance.GetMemberData(id, MEMBER_IN_RUN) == "1") _everInRun.Add(id);
