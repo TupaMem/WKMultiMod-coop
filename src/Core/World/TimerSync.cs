@@ -168,7 +168,7 @@ public class TimerSync : Singleton<TimerSync>, ISyncModule {
 			if (!_entries.TryGetValue(key, out var e)) _entries[key] = e = new Entry();
 			e.Owner = senderId;
 			e.LastFromOwner = Time.unscaledTime;
-			if (TimerIndex.TryGet(key, out var t)) ApplyState(t, running, timeLeft, (uint)fired);
+			TimerIndex.Apply(key, t => ApplyState(t, running, timeLeft, (uint)fired));
 		} catch (Exception ex) {
 			MPMain.LogError($"[TimerSync] packet: {ex}");
 		}

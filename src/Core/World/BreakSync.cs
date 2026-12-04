@@ -27,15 +27,20 @@ public static class BreakSync {
 		MPMain.LogInfo($"[BreakSync] broke {breakable.name}");
 	}
 
+	// boards (CL_Handhold_Breakable) are not props: they are found by their key here
+	private static readonly SyncIndex<CL_Handhold_Breakable> _boards = new(b => PropSync.KeyOf(b));
+
 	public static void Handle(DataReader reader) {
 		ulong key = reader.GetULong();
 		GameObject target = PropSync.Instance.BreakableObjectOf(key);
-		if (target == null) {
-			foreach (var board in UnityEngine.Object.FindObjectsOfType<CL_Handhold_Breakable>(true)) {
-				if (PropSync.KeyOf(board) == key) { target = board.gameObject; break; }
-			}
+		if (target != null) {
+			Hide(target);
+			return;
 		}
-		if (target == null) return;
+		_boards.Apply(key, board => Hide(board.gameObject));
+	}
+
+	private static void Hide(GameObject target) {
 		target.SetActive(false);
 		MPMain.LogInfo($"[BreakSync] hidden {target.name}");
 	}

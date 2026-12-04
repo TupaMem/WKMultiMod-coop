@@ -66,6 +66,7 @@ public class DeviceSync : Singleton<DeviceSync>, ISyncModule {
 	private readonly SyncIndex<UT_Toggle> _toggles = new(t => KeyOf(t));
 	private readonly SyncIndex<CL_ToggleButton> _toggleButtons = new(b => KeyOf(b));
 	private readonly SyncIndex<UT_Counter> _counters = new(c => KeyOf(c));
+	private readonly SyncIndex<CL_HoldLever> _leverIndex = new(l => KeyOf(l));
 	private float _snapshotAt = -1f;
 	private int _snapshotLeft;
 
@@ -205,9 +206,15 @@ public class DeviceSync : Singleton<DeviceSync>, ISyncModule {
 	}
 
 	private void ApplyLever(ulong key, float angle) {
-		if (!_levers.TryGetValue(key, out var lever) || lever == null) return;
-		_remoteLeverTime[key] = Time.unscaledTime;
-		lever.ForceAngle(angle);
+		_leverIndex.Apply(key, lever => {
+			_remoteLeverTime[key] = Time.unscaledTime;
+			LeverFields.ApplyRemote(lever, angle);
+		});
+	}
+
+	private static void SetToggleButton(CL_ToggleButton button, bool on) {
+		Applying = true;
+		try { button.SetStateWithoutEvent(on); } finally { Applying = false; }
 	}
 
 	/// <summary>Host: the state of every synced object in this scene, for one client.</summary>
@@ -264,16 +271,16 @@ public class DeviceSync : Singleton<DeviceSync>, ISyncModule {
 			ulong target = reader.GetULong();
 			if (kind == KIND_DOOR) {
 				bool open = reader.GetBool();
-				if (_doors.TryGet(target, out var door)) ApplyDoor(door, open);
+				_doors.Apply(target, door => ApplyDoor(door, open));
 				return;
 			}
 			if (kind == KIND_TOGGLE) {
 				byte type = reader.GetByte();
 				bool on = reader.GetBool();
 				if (type == 0) {
-					if (_toggles.TryGet(target, out var toggle)) ApplyToggle(toggle, on);
+					_toggles.Apply(target, toggle => ApplyToggle(toggle, on));
 				} else {
-					if (_toggleButtons.TryGet(target, out var button)) { Applying = true; try { button.SetStateWithoutEvent(on); } finally { Applying = false; } }
+					_toggleButtons.Apply(target, button => SetToggleButton(button, on));
 				}
 				return;
 			}
@@ -283,7 +290,7 @@ public class DeviceSync : Singleton<DeviceSync>, ISyncModule {
 			}
 			if (kind == KIND_COUNTER) {
 				int value = reader.GetInt();
-				if (_counters.TryGet(target, out var counter)) ApplyCounter(counter, value);
+				_counters.Apply(target, counter => ApplyCounter(counter, value));
 			}
 		} catch (Exception ex) {
 			MPMain.LogError($"[DeviceSync] packet {kind}: {ex}");
@@ -295,17 +302,17 @@ public class DeviceSync : Singleton<DeviceSync>, ISyncModule {
 		switch (type) {
 			case T_DOOR: {
 				bool open = reader.GetBool();
-				if (_doors.TryGet(key, out var d)) ApplyDoor(d, open);
+				_doors.Apply(key, d => ApplyDoor(d, open));
 				break;
 			}
 			case T_UTOGGLE: {
 				bool on = reader.GetBool();
-				if (_toggles.TryGet(key, out var t)) ApplyToggle(t, on);
+				_toggles.Apply(key, t => ApplyToggle(t, on));
 				break;
 			}
 			case T_CTOGGLE: {
 				bool on = reader.GetBool();
-				if (_toggleButtons.TryGet(key, out var b)) { Applying = true; try { b.SetStateWithoutEvent(on); } finally { Applying = false; } }
+				_toggleButtons.Apply(key, b => SetToggleButton(b, on));
 				break;
 			}
 			case T_LEVER: {
@@ -316,12 +323,12 @@ public class DeviceSync : Singleton<DeviceSync>, ISyncModule {
 				bool running = reader.GetBool();
 				float left = reader.GetFloat();
 				ulong fired = reader.GetULong();
-				if (TimerSync.TimerIndex.TryGet(key, out var t) && !TimerSync.IsOwner(t)) TimerSync.ApplyState(t, running, left, (uint)fired);
+				TimerSync.TimerIndex.Apply(key, t => { if (!TimerSync.IsOwner(t)) TimerSync.ApplyState(t, running, left, (uint)fired); });
 				break;
 			}
 			case T_COUNTER: {
 				int value = reader.GetInt();
-				if (_counters.TryGet(key, out var c)) ApplyCounter(c, value);
+				_counters.Apply(key, c => ApplyCounter(c, value));
 				break;
 			}
 			default:
@@ -383,4 +390,23 @@ public static class Patch_DeviceSync_SnapEnter {
 [HarmonyPatch(typeof(CL_HoldLever.SnapPoint), nameof(CL_HoldLever.SnapPoint.OnExitState))]
 public static class Patch_DeviceSync_SnapExit {
 	private static bool Prefix(CL_HoldLever lever) => !DeviceSync.IsRemoteDriven(lever);
+}
+
+/// <summary>A lever set from a remote angle keeps no speed of its own, or it keeps turning after the sender stops.</summary>
+internal static class LeverFields {
+	private static readonly AccessTools.FieldRef<CL_HoldLever, float> AngleVelocityRef = AccessTools.FieldRefAccess<CL_HoldLever, float>("angleVelocity");
+	private static readonly AccessTools.FieldRef<CL_HoldLever, float> LastAngleRef = AccessTools.FieldRefAccess<CL_HoldLever, float>("lastAngle");
+	private static readonly AccessTools.FieldRef<CL_HoldLever, float> SmoothVelocityRef = AccessTools.FieldRefAccess<CL_HoldLever, float>("smoothVelocity");
+
+	/// <summary>
+	/// ForceAngle jumps the angle. The lever's update reads the last frame's angle change as a speed and keeps moving its
+	/// target by that speed, so a jump becomes a spin that does not stop. Two machines that pass the angle back and forth
+	/// keep each other turning. Clearing the speed makes the received angle the final one.
+	/// </summary>
+	internal static void ApplyRemote(CL_HoldLever lever, float angle) {
+		lever.ForceAngle(angle);
+		AngleVelocityRef(lever) = 0f;
+		SmoothVelocityRef(lever) = 0f;
+		LastAngleRef(lever) = angle;
+	}
 }

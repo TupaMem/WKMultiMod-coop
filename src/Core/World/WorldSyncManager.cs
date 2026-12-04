@@ -36,6 +36,7 @@ public class WorldSyncManager : MonoSingleton<WorldSyncManager> {
 		PerfProbe.EndFrame();
 		// 全局调度前置条件校验
 		if (!MPCore.IsReady) return;
+		SyncIndexes.PumpAll();
 		float deltaTime = Time.unscaledDeltaTime;
 		// Ready 阶段: 不依赖连接
 		foreach (var module in _modules.Values) {
@@ -57,14 +58,17 @@ public class WorldSyncManager : MonoSingleton<WorldSyncManager> {
 	}
 
 	public void ResetAll() {
+		SyncIndexes.ResetAll();
 		foreach (var module in _modules.Values) module.OnResetMap();
 	}
 
 	public void LeaveAll() {
+		SyncIndexes.ResetAll();
 		foreach (var module in _modules.Values) module.OnLeave();
 	}
 
 	public void EndAll() {
+		SyncIndexes.ResetAll();
 		foreach (var module in _modules.Values) module.OnEnd();
 	}
 

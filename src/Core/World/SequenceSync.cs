@@ -68,14 +68,15 @@ public static class SequenceSync {
 	public static void HandlePacket(DataReader reader) {
 		ulong key = reader.GetULong();
 		int index = reader.GetInt();
-		if (!_sequences.TryGet(key, out var seq)) return;
-		SetIndex(seq, index - 1);
-		RemoteRun = true;
-		try {
-			seq.Progress();
-		} finally {
-			RemoteRun = false;
-		}
+		_sequences.Apply(key, seq => {
+			SetIndex(seq, index - 1);
+			RemoteRun = true;
+			try {
+				seq.Progress();
+			} finally {
+				RemoteRun = false;
+			}
+		});
 	}
 }
 

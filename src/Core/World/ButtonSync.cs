@@ -74,22 +74,21 @@ public static class ButtonSync {
 	public static void Handle(byte kind, DataReader reader) {
 		ulong key = reader.GetULong();
 		if (kind == KIND_PRESS) {
-			if (_buttons.TryGet(key, out var button)) {
+			// a button whose tile is not generated yet takes the press when it starts (ReplayPending)
+			_buttons.Apply(key, button => {
 				MPMain.LogInfo($"[ButtonSync] replay press {button.name}");
 				Replay(() => button.Interact());
-				return;
-			}
-			_pending.Add(key);
+			}, () => { _pending.Add(key); });
 			return;
 		}
-		if (_holdButtons.TryGet(key, out var hold)) {
+		_holdButtons.Apply(key, hold => {
 			if (hold.hasFinished) return;
 			Replay(() => {
 				hold.hasFinished = true;
 				if (hold.disableOnFinish) hold.canUse = false;
 				hold.finishEvent.Invoke();
 			});
-		}
+		});
 	}
 
 	internal static void ReplayPending(CL_Button button) {
