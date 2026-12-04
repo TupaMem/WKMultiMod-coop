@@ -11,11 +11,13 @@ using static WKMPMod.Data.MPWriterPool;
 namespace WKMPMod.World;
 
 /// <summary>
-/// Explosions (UT_Explosion.Explode), sent through CallSync with the blast point and the explosion's name. The others
-/// replay the world part: the camera shakes, and the props in range (barrels, crates) take the same damage, so they break
-/// there too. Only props are replayed: a player and an enemy take the blast through PvP and their owner, a board breaks
-/// through BreakSync, and another UT_Damage keeps its own sync, so nothing runs twice. A blast that a replay starts here
-/// is not run again: its own packet brings it. Fire and hit freeze stay with the machine that exploded.
+/// Explosions (UT_Explosion.Explode), sent through CallSync with the blast point, its rotation and the explosion's name.
+/// The others replay the world part: the camera shakes, and the props in range (barrels, crates) take the same damage, so
+/// they break there too. Only props are replayed: a player and an enemy take the blast through PvP and their owner, a board
+/// breaks through BreakSync, and another UT_Damage keeps its own sync, so nothing runs twice. A spawned blast (a grenade's)
+/// also shows its effect on each machine: a copy of its effect object with the blast itself off, so the sound and particles
+/// play here and nothing is damaged. A blast that a replay starts here is not run again: its own packet brings it.
+/// Fire and hit freeze stay with the machine that exploded.
 /// </summary>
 public static class ExplosionSync {
 	/// <summary>True while a scene explosion starts with its level (its Start calls Explode): such a blast is not sent.</summary>
@@ -25,21 +27,25 @@ public static class ExplosionSync {
 		if (!MPCore.CanSync) return;
 		CallSync.Send(CallSync.ROW_EXPLOSION, explosion, w => {
 			w.Put(explosion.transform.position);
-			w.Put(explosion.gameObject.name.Replace("(Clone)", ""));
+			w.Put(explosion.transform.rotation);
+			w.Put(explosion.gameObject.name); // "(Clone)" marks a spawned blast
 		});
 		MPMain.LogInfo($"[ExplosionSync] {explosion.gameObject.name} at {explosion.transform.position}");
 	}
 
-	// the payload that CallSync reads after the key: the blast point and the explosion's name
+	// the payload that CallSync reads after the key: the blast point, its rotation and the explosion's name
 	internal static void Handle(ulong key, DataReader reader) {
 		Vector3 point = reader.GetVector3();
+		Quaternion rotation = reader.GetQuaternion();
 		string name = reader.GetString();
-		UT_Explosion? source = Find(key, name);
+		string baseName = name.Replace("(Clone)", "");
+		UT_Explosion? source = Find(key, baseName);
 		if (source == null) {
-			MPMain.LogWarning($"[ExplosionSync] no explosion named {name}");
+			MPMain.LogWarning($"[ExplosionSync] no explosion named {baseName}");
 			return;
 		}
 		ButtonSync.Replay(() => Replay(source!, point));
+		if (name.EndsWith("(Clone)")) ShowEffect(baseName, point, rotation);
 	}
 
 	// the explosion at the same path (a scene object), else one of the same name: a spawned blast has its prefab's settings
@@ -52,6 +58,34 @@ public static class ExplosionSync {
 		}
 		return byName;
 	}
+
+	// the blast's own object: a prefab asset if one is loaded, else the level's copy; never a spawned copy
+	private static GameObject? TemplateOf(string name) {
+		GameObject? inLevel = null;
+		foreach (UT_Explosion explosion in Resources.FindObjectsOfTypeAll<UT_Explosion>()) {
+			if (explosion.gameObject.name != name) continue;
+			if (!explosion.gameObject.scene.IsValid()) return explosion.gameObject;
+			inLevel ??= explosion.gameObject;
+		}
+		return inLevel;
+	}
+
+	// the effect of a spawned blast: a copy of its object with the blast off (its Start would explode here), so its sound and
+	// particles play. Only effects are copied: they remove themselves and hold no gameplay part (a hitbox, an item, a damage object)
+	private static void ShowEffect(string name, Vector3 point, Quaternion rotation) {
+		GameObject? template = TemplateOf(name);
+		if (template == null || !IsEffect(template)) return;
+		GameObject copy = UnityEngine.Object.Instantiate(template, point, rotation);
+		foreach (UT_Explosion blast in copy.GetComponentsInChildren<UT_Explosion>(true)) blast.enabled = false;
+		copy.SetActive(true);
+	}
+
+	private static bool IsEffect(GameObject template) =>
+		template.GetComponentInChildren<UT_DestroyAfterTime>(true) != null
+		&& template.GetComponentInChildren<ObjectTagger>(true) == null
+		&& template.GetComponentInChildren<Hitbox>(true) == null
+		&& template.GetComponentInChildren<GameEntity>(true) == null
+		&& template.GetComponentInChildren<Damageable>(true) == null;
 
 	// the world part of Explode, for props only: a prop (CL_Prop) takes the same damage and push
 	private static void Replay(UT_Explosion explosion, Vector3 point) {
