@@ -96,7 +96,7 @@ public static class ButtonSync {
 		Replay(() => button.Interact());
 	}
 
-	private static void Replay(Action action) {
+	internal static void Replay(Action action) {
 		Applying = true;
 		try {
 			action();
