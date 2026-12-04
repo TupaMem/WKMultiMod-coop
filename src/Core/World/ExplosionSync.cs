@@ -46,6 +46,7 @@ public static class ExplosionSync {
 		}
 		ButtonSync.Replay(() => Replay(source!, point));
 		if (name.EndsWith("(Clone)")) ShowEffect(baseName, point, rotation);
+		else PlayRecycleEffects(source!);
 	}
 
 	// the explosion at the same path (a scene object), else one of the same name: a spawned blast has its prefab's settings
@@ -78,6 +79,22 @@ public static class ExplosionSync {
 		GameObject copy = UnityEngine.Object.Instantiate(template, point, rotation);
 		foreach (UT_Explosion blast in copy.GetComponentsInChildren<UT_Explosion>(true)) blast.enabled = false;
 		copy.SetActive(true);
+	}
+
+	// the particles of a scene blast that a recycler's event fires (the rebar's): that event plays them on the machine that
+	// recycled, so they play here too. Its other calls are game state (score, events, timers), so only particles are replayed
+	private static void PlayRecycleEffects(UT_Explosion explosion) {
+		ENV_Recycler? recycler = explosion.GetComponentInParent<ENV_Recycler>(true);
+		if (recycler == null) return;
+		foreach (ENV_Recycler.RecycleEvent entry in recycler.recycleEvents) {
+			var unityEvent = entry.recycleUnityEvent;
+			int count = unityEvent.GetPersistentEventCount();
+			bool fires = false;
+			for (int i = 0; i < count; i++) fires |= unityEvent.GetPersistentTarget(i) == explosion;
+			if (!fires) continue;
+			for (int i = 0; i < count; i++) if (unityEvent.GetPersistentTarget(i) is ParticleSystem particles) particles.Play();
+			return;
+		}
 	}
 
 	private static bool IsEffect(GameObject template) =>
