@@ -93,6 +93,7 @@ public class LobbySync : MonoSingleton<LobbySync> {
 	private void Update() {
 		if (!MPCore.IsInLobby) {
 			if (UiOpen) CloseUi();
+			UI_LobbyJoinButton.ReleaseLobbyList();
 			ReturningToLobby = false;
 			_lateJoin = false;
 			return;
@@ -472,6 +473,7 @@ public class LobbySync : MonoSingleton<LobbySync> {
 		} catch (Exception ex) {
 			MPMain.LogError($"[LobbySync] leave: {ex}");
 		}
+		UI_LobbyJoinButton.ReleaseLobbyList();
 		try {
 			screen?.CloseWindow();
 		} catch (Exception ex) {

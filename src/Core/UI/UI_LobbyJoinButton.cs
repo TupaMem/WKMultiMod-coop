@@ -241,6 +241,18 @@ public class UI_LobbyJoinButton : MonoBehaviour, IPointerEnterHandler, IPointerE
 
 	#region[大厅加入事件回调]
 	// 加入中 - 目前没有额外逻辑
+	// set from a successful join until the lobby is left; the list's buttons stay locked meanwhile
+	private static bool _listLocked;
+
+	/// <summary>Gives the lobby list back after the player leaves a lobby.</summary>
+	public static void ReleaseLobbyList() {
+		if (!_listLocked) return;
+		_listLocked = false;
+		foreach (var pane in Resources.FindObjectsOfTypeAll<UI_LobbyListPane>()) {
+			if (pane != null && pane.gameObject.scene.IsValid()) pane.SetAllButtonsInteractable(true);
+		}
+	}
+
 	public void Joining() {
 		MPCore.SetStatus(MPStatus.LOBBY_MASK, MPStatus.JoiningLobby);
 		// 禁止同一标签页内按钮点击
@@ -273,6 +285,8 @@ public class UI_LobbyJoinButton : MonoBehaviour, IPointerEnterHandler, IPointerE
 		// 关闭Loading弹窗
 		EventBusGame.NotifyHideLoading();
 		// 打开主机所在的预运行大厅
+		// the list stays locked while in the lobby; LobbySync gives it back when the lobby is left
+		_listLocked = true;
 		LobbySync.Instance.ClientEnterLobby();
 	}
 
