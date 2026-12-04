@@ -115,6 +115,9 @@ public class RPManager : Singleton<RPManager> {
 	public void ProcessMemberData(IDType playerId, Dictionary<string, string> data) {
 		MPMain.LogInfo($"[MP RPMan] member data: {string.Join(",", data.Select(kvp => kvp.Key + ": " + kvp.Value))}");
 
+		// a member that left the run keeps its lobby seat; its data does not bring its puppet back
+		if (!Players.ContainsKey(playerId) && WKMPMod.World.GhostSync.HasLeftRun(playerId)) return;
+
 		RPContainer container = GetOrCreateContainer(playerId);
 
 		// 数据解析完全交给容器, Manager 只关心"要不要重建模型"
@@ -141,6 +144,16 @@ public class RPManager : Singleton<RPManager> {
 				MPCore.SystemMessage(leaveMsg, UIDisplayType.TipHeader);
 		}
 		PlayerRemove(playerId);
+		_joinMessageShown.Remove(playerId);
+	}
+
+	/// <summary>
+	/// A member left the run but stays in the lobby: its puppet goes, without the death effect or the leave message.
+	/// </summary>
+	public void ProcessRunExit(IDType playerId) {
+		if (!Players.TryGetValue(playerId, out var container)) return;
+		container.Destroy();
+		Players.Remove(playerId);
 		_joinMessageShown.Remove(playerId);
 	}
 

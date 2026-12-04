@@ -199,6 +199,12 @@ public class GhostSync : Singleton<GhostSync>, ISyncModule {
 		return Mathf.Min(99, Math.Max(1, deaths) * 10);
 	}
 
+	/// <summary>
+	/// While we are in a run, a member that left it keeps its lobby seat but has no puppet here, and its member data
+	/// does not bring the puppet back.
+	/// </summary>
+	public static bool HasLeftRun(IDType id) => CL_GameManager.gMan != null && !CL_GameManager.runHasEnded && IsOutOfRun(id);
+
 	/// <summary>The member left the run (finished or quit to the menu); it no longer counts as a living player.</summary>
 	public static bool IsOutOfRun(IDType id) {
 		try {

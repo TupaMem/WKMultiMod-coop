@@ -317,8 +317,13 @@ public class MPCore : MonoSingleton<MPCore> {
 
 	private void CheckAndRepairPlayers() {
 		if (!_syncTick.TryTick()) return;
+		// a member that left the run and stays in the lobby has no puppet in the run, and is not asked for data
+		foreach (var id in _RPManager.Players.Keys.ToList()) {
+			if (GhostSync.HasLeftRun(id)) _RPManager.ProcessRunExit(id);
+		}
 		// 有连接但没有创建对象
 		foreach (var (steamId, connection) in _MPSteamworks._allConnections) {
+			if (GhostSync.HasLeftRun(steamId)) continue;
 			if (!_RPManager.Players.TryGetValue(steamId, out var player) || !player.IsModelReady) {
 				MPMain.LogWarning(GetLog("MPCore.PlayerDataMissing", steamId));
 				// 从MemberData获取模型数据
