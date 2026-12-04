@@ -668,9 +668,9 @@ public class LobbySync : MonoSingleton<LobbySync> {
 	/// <summary>Writes the play label to the panel and to the text of the button the player sees.</summary>
 	private void SetPlayText(Button? play, string text) {
 		if (_panel == null) return;
-		if (_panel.playText != null) _panel.playText.text = text;
+		if (_panel.playText != null) SetFittingText(_panel.playText, text);
 		var label = play != null ? play.GetComponentInChildren<TMP_Text>(true) : null;
-		if (label != null) label.text = text;
+		if (label != null) SetFittingText(label, text);
 		if (play == null && !_playTextMissingLogged) {
 			_playTextMissingLogged = true;
 			MPMain.LogWarning("[LobbySync] play button not found at Pages/Gamemode_NewGame_Screen/Tab Selection Hor/Play");
@@ -785,6 +785,17 @@ public class LobbySync : MonoSingleton<LobbySync> {
 	}
 
 	#endregion
+
+	/// <summary>Sets a label's text; a label too narrow for it shrinks instead of running past its button.</summary>
+	private static void SetFittingText(TMP_Text label, string text) {
+		if (!label.enableAutoSizing) {
+			label.fontSizeMax = label.fontSize;
+			label.fontSizeMin = label.fontSize * 0.4f;
+			label.enableAutoSizing = true;
+		}
+		label.textWrappingMode = TextWrappingModes.NoWrap;
+		label.text = text;
+	}
 
 	private static Button? FindPlayButton(UI_GamemodeScreen_Panel panel) {
 		return panel.transform
@@ -1073,7 +1084,7 @@ public class LobbySync : MonoSingleton<LobbySync> {
 		badge.outlineColor = Color.black;
 
 		var name = NewText("Name", go.transform, font, 15.3f, Color.white, TextAlignmentOptions.TopLeft);
-		PlaceBelow((RectTransform)name.transform, AVATAR_PX + 2f, 24f);
+		PlaceBelow((RectTransform)name.transform, AVATAR_PX + 2f, 24f, CARD_WIDTH);
 		name.text = friend.Name;
 		name.enableWordWrapping = false;
 		name.overflowMode = TextOverflowModes.Overflow; // Ellipsis hid the line: the rect was shorter than the line height
@@ -1082,10 +1093,14 @@ public class LobbySync : MonoSingleton<LobbySync> {
 		var bandGo = new GameObject("StatusBand", typeof(RectTransform), typeof(Image));
 		bandGo.transform.SetParent(go.transform, false);
 		bandGo.GetComponent<Image>().raycastTarget = false;
-		PlaceBelow((RectTransform)bandGo.transform, AVATAR_PX + 26f, 16f);
+		PlaceBelow((RectTransform)bandGo.transform, AVATAR_PX + 26f, 16f, AVATAR_PX);
 		var status = NewText("Status", go.transform, font, 12.75f, Color.white, TextAlignmentOptions.Center);
 		status.fontStyle = FontStyles.Bold;
-		PlaceBelow((RectTransform)status.transform, AVATAR_PX + 26f, 16f);
+		status.textWrappingMode = TextWrappingModes.NoWrap;
+		status.enableAutoSizing = true;   // "NOT READY" shrinks to the picture's width
+		status.fontSizeMin = 7f;
+		status.fontSizeMax = 12.75f;
+		PlaceBelow((RectTransform)status.transform, AVATAR_PX + 26f, 16f, AVATAR_PX);
 
 		return go;
 	}
@@ -1102,13 +1117,12 @@ public class LobbySync : MonoSingleton<LobbySync> {
 		return text;
 	}
 
-	/// <summary>Text under the avatar, <paramref name="top"/> px down from the card top, full card width.</summary>
-	private static void PlaceBelow(RectTransform rect, float top, float height) {
-		rect.anchorMin = new Vector2(0f, 1f);
-		rect.anchorMax = new Vector2(1f, 1f);
-		rect.pivot = new Vector2(0.5f, 1f);
-		rect.offsetMin = new Vector2(0f, -top - height);
-		rect.offsetMax = new Vector2(0f, -top);
+	/// <summary>Text under the avatar, <paramref name="top"/> px down from the card top, <paramref name="width"/> px wide from its left edge.</summary>
+	private static void PlaceBelow(RectTransform rect, float top, float height, float width) {
+		rect.anchorMin = rect.anchorMax = new Vector2(0f, 1f);
+		rect.pivot = new Vector2(0f, 1f);
+		rect.anchoredPosition = new Vector2(0f, -top);
+		rect.sizeDelta = new Vector2(width, height);
 	}
 
 	private IEnumerator LoadAvatar(Friend friend, UnityEngine.UI.Image picture) {
