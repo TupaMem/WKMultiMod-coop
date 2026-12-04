@@ -1,10 +1,12 @@
 using HarmonyLib;
 using Steamworks.Data;
 using System;
+using System.Collections.Generic;
 using UnityEngine;
 using WKMPMod.Core;
 using WKMPMod.Data;
 using WKMPMod.NetWork;
+using WKMPMod.Team;
 using WKMPMod.Util;
 using static WKMPMod.Data.MPWriterPool;
 
@@ -104,15 +106,18 @@ public static class ExplosionSync {
 		&& template.GetComponentInChildren<GameEntity>(true) == null
 		&& template.GetComponentInChildren<Damageable>(true) == null;
 
-	// the world part of Explode, for props only: a prop (CL_Prop) takes the same damage and push
+	// the world part of Explode: a prop (CL_Prop) takes the same damage and push. This machine's own player takes the push only
+	// (its damage comes from the sender's packet), and only when PvP is on for it. A remote player is pushed by its own machine
 	private static void Replay(UT_Explosion explosion, Vector3 point) {
 		CL_CameraControl.ShakeAtPosition(point, explosion.shakeMagnitude, explosion.shakeDistance);
+		bool pvp = TeamRuleManager.GetActiveRuleRef(MPCore.CurrentTeam).pvp;
+		var pushed = new HashSet<GameEntity>(); // each entity once, as the game's Explode
 		foreach (Collider hit in Physics.OverlapSphere(point, explosion.maxDistance, explosion.hitMask)) {
 			ObjectTagger tagger = hit.GetComponent<ObjectTagger>();
 			if (tagger == null) continue;
 			Hitbox hitbox = hit.GetComponent<Hitbox>();
 			GameEntity entity = hitbox == null ? hit.GetComponent<GameEntity>() : hitbox.GetGameEntity();
-			if (entity == null || !IsProp(entity)) continue;
+			if (entity == null || pushed.Contains(entity) || !Reaches(entity, pvp)) continue;
 			float distance = Vector3.Distance(point, hit.transform.position);
 			foreach (UT_Explosion.ExplosionEffect effect in explosion.effects) {
 				if (!tagger.HasTagInList(effect.hitTags.ToArray())) continue;
@@ -121,14 +126,18 @@ public static class ExplosionSync {
 				var info = Damageable.DamageInfo.CreateDamageInfo(effect.damage * effect.damageCurve.Evaluate(t) * explosion.damageMult, explosion.damageType, explosion.damageTags);
 				info.position = point;
 				float push = effect.force * effect.forceCurve.Evaluate(t);
-				entity.Damage(info);
+				if (IsProp(entity)) entity.Damage(info);
 				entity.AddForce((entity.transform.position - point).normalized * push + Vector3.up * effect.upwardsForce * effect.forceCurve.Evaluate(t));
 				Rigidbody body = hit.GetComponent<Rigidbody>();
 				if (body != null) body.AddTorque(UnityEngine.Random.insideUnitSphere * effect.torqueMultiplier * push);
+				pushed.Add(entity);
 				break;
 			}
 		}
 	}
+
+	// the entities a replayed blast acts on here: a prop, and this machine's own player when PvP is on for it
+	private static bool Reaches(GameEntity entity, bool pvp) => IsProp(entity) || (pvp && entity == ENT_Player.GetPlayer());
 
 	// a remote player is a CL_Prop too (its puppet), but its damage comes through its owner
 	private static bool IsProp(GameEntity entity) => entity is CL_Prop && entity is not WKMPMod.Components.RemotePlayer;
