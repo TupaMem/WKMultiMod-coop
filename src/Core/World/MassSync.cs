@@ -458,9 +458,6 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 				case BreakSync.KIND_SCAFFOLD:
 					BreakSync.HandleScaffold(reader);
 					return;
-				case ExplosionSync.KIND_EXPLOSION:
-					ExplosionSync.Handle(reader);
-					return;
 				case CallSync.KIND_CALL:
 					CallSync.Handle(reader);
 					return;

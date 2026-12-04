@@ -19,12 +19,15 @@ namespace WKMPMod.World;
 ///   controller's events do not (the vine growth has its own row, and counters come from DeviceSync);
 /// - a vine's growth (ENV_SignalOrchid_VineFlower.GrowAlongSpline): the machine where it grows sends it, and the others
 ///   grow it from the packet. A replayed chain does not grow a vine by itself, so the vine does not grow twice.
+/// - an explosion (UT_Explosion): the blast point and name follow the key, and the others replay its world part
+///   (ExplosionSync).
 /// A new call is one row here and one patch on its method.
 /// </summary>
 public static class CallSync {
 	public const byte KIND_CALL = 39; // byte row, ulong path key
 	internal const byte ROW_BLOSSOM_KILL = 0;
 	internal const byte ROW_VINE_GROW = 1;
+	internal const byte ROW_EXPLOSION = 2;
 
 	private static readonly SyncIndex<UT_Damage> _blossoms = new(d => PropSync.KeyOf(d));
 	private static readonly SyncIndex<ENV_SignalOrchid_VineFlower> _vines = new(v => PropSync.KeyOf(v));
@@ -39,12 +42,13 @@ public static class CallSync {
 
 	internal static bool IsBlossom(Component c) => MPUtil.BuildFullPath(c.transform).Contains("SignalOrchid_Blossom");
 
-	internal static void Send(byte row, Component target) {
+	internal static void Send(byte row, Component target, Action<DataWriter>? payload = null) {
 		if (!MPCore.CanSync || Replaying) return;
 		var writer = GetWriter(MPSteamworks.UserSteamId, MPProtocol.BroadcastId, PacketType.WorldStateSync);
 		writer.Put(KIND_CALL);
 		writer.Put(row);
 		writer.Put(PropSync.KeyOf(target));
+		payload?.Invoke(writer);
 		MPSteamworks.Instance.Broadcast(writer, SendType.Reliable);
 	}
 
@@ -57,6 +61,8 @@ public static class CallSync {
 			});
 		} else if (row == ROW_VINE_GROW) {
 			_vines.Apply(key, vine => ButtonSync.Replay(() => GrowVine(vine)));
+		} else if (row == ROW_EXPLOSION) {
+			ExplosionSync.Handle(key, reader);
 		}
 	}
 
