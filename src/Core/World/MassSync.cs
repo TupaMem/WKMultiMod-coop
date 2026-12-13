@@ -80,6 +80,9 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 	private const byte EV_MOVE_HEIGHT = 10;
 	private const byte EV_MOVE_HEIGHT_IF_ABOVE = 11;
 	private const byte EV_RAISE_OVER_TIME = 12;
+	private const byte EV_OBJECT_ACTIVE = 13;
+	// state height of a mass whose owner has its mass object switched off
+	private const float GONE_Y = -100000f;
 
 	/// <summary>Progress packet flag: this player is on a shortcut branch in a separate coordinate frame.</summary>
 	private const byte PROGRESS_SEPARATE = 1 << 0;
@@ -377,7 +380,14 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 		// shortcut/local ownership: this player's mass is separate, so neither mirror nor broadcast it.
 		// The progress heartbeat still goes out, so the owner and the host know to leave this player out.
 		if (IsOwner) {
-			if (_hasState && _stateTick.TryTick()) BroadcastState();
+			if (_hasState && _stateTick.TryTick()) {
+				// a switched-off mass object stops its Update, so the state would keep its last height for the mirrors
+				var floor = DEN_DeathFloor.instance;
+				if (floor != null && !floor.gameObject.activeInHierarchy) {
+					_state = new State(GONE_Y, _state.Speed, _state.SpeedMult, false, _state.Started);
+				}
+				BroadcastState();
+			}
 			return;
 		}
 		if (Active && _hasState && Time.unscaledTime - _lastStateTime > CLIENT_TIMEOUT) {
@@ -721,8 +731,19 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 				key = EventKey(controller, name, (float)args[0]);
 				height = true;
 				break;
+			case nameof(UT_GooController.SetGooObjectActive):
+				// a chamber portal hides the mass for its own player only; any other switch (a transition's stopper or
+				// starter) is the team's
+				if (controller.GetComponent<UT_ChamberLoader>() != null) return true;
+				ev = EV_OBJECT_ACTIVE; value = (bool)args[0] ? 1f : 0f; key = EventKey(controller, name, value);
+				break;
 			default:
 				return true;
+		}
+		if (ev == EV_OBJECT_ACTIVE) {
+			// the local mass object follows the switch as in vanilla; the owner's follows through the event
+			if (!IsOwner && Mirroring) SendEvent(key, SOURCE_DELIBERATE, ev, value, false, -1f);
+			return true;
 		}
 		if (source == SOURCE_ZONE_REPEAT && ev == EV_SPEED_MULT) {
 			source = SOURCE_ZONE_TEAM;
@@ -787,6 +808,10 @@ public class MassSync : Singleton<MassSync>, ISyncModule {
 		try {
 			var floor = DEN_DeathFloor.instance;
 			if (floor == null) return;
+			if (ev == EV_OBJECT_ACTIVE) {
+				floor.gameObject.SetActive(value != 0f);
+				return;
+			}
 			if (ev == EV_RESET) {
 				_pendingRaise = null;
 				floor.StopAllCoroutines();

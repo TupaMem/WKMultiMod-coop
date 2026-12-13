@@ -3,6 +3,7 @@ using Steamworks.Data;
 using System;
 using System.Collections.Generic;
 using UnityEngine;
+using UnityEngine.Events;
 using WKMPMod.Core;
 using WKMPMod.Data;
 using WKMPMod.NetWork;
@@ -128,6 +129,29 @@ public class SiloDoorSync : Singleton<SiloDoorSync>, ISyncModule {
 		}
 	}
 
+	/// <summary>
+	/// Called by the UT_PlayerTriggerRadius.RunEvent prefix. A radius whose event closes a door (the one-way vents of the
+	/// endless transitions) follows the silo door rule: the whole event waits until every living player crossed, then the
+	/// host's close runs it on every machine. Returns true to run the vanilla event.
+	/// </summary>
+	public static bool OnRadiusEnter(UT_PlayerTriggerRadius radius) {
+		try {
+			if (!MassSync.SharedMode || !HasDoorClose(radius.enterEvent)) return true;
+			var player = ENT_Player.GetPlayer();
+			if (player == null) return true;
+			if (ShortcutMergeModule.ModeOn && ShortcutMergeModule.InSeparateFrame) return true;
+			ulong key = MPUtil.Hash64(MPUtil.BuildFullPath(radius.transform));
+			// the group already decided: a player arriving later runs the original event
+			if (key == 0 || Instance._closed.Contains(key)) return true;
+			// a ghost does not hold the group; its machine runs the event when the host closes the door
+			if (!player.IsDead()) Instance.ReportCrossing(radius);
+			return false;
+		} catch (Exception ex) {
+			MPMain.LogError($"[DoorSync] radius: {ex}");
+			return true;
+		}
+	}
+
 	private void BeginPhantom(UT_TriggerZone zone) {
 		// a shortcut player already runs a local mass; its own trap stays local as in vanilla
 		if (MassSync.LocalOwnership) return;
@@ -137,7 +161,7 @@ public class SiloDoorSync : Singleton<SiloDoorSync>, ISyncModule {
 		MPMain.LogInfo("[DoorSync] phantom mass started");
 	}
 
-	private void ReportCrossing(UT_TriggerZone zone) {
+	private void ReportCrossing(Component zone) {
 		ulong key = MPUtil.Hash64(MPUtil.BuildFullPath(zone.transform));
 		if (key == 0) return;
 		if (_closed.Contains(key)) {
@@ -280,6 +304,12 @@ public class SiloDoorSync : Singleton<SiloDoorSync>, ISyncModule {
 	}
 
 	private static void CloseLocal(ulong key) {
+		foreach (var radius in UnityEngine.Object.FindObjectsOfType<UT_PlayerTriggerRadius>(true)) {
+			if (radius == null || !HasDoorClose(radius.enterEvent)) continue;
+			if (MPUtil.Hash64(MPUtil.BuildFullPath(radius.transform)) != key) continue;
+			// the held event as a whole: the door and the mass actions that belong to it, together on every machine
+			radius.enterEvent.Invoke();
+		}
 		foreach (var trigger in UnityEngine.Object.FindObjectsOfType<UT_TriggerZone>(true)) {
 			if (trigger == null) continue;
 			if (MPUtil.Hash64(MPUtil.BuildFullPath(trigger.transform)) != key) continue;
@@ -302,8 +332,9 @@ public class SiloDoorSync : Singleton<SiloDoorSync>, ISyncModule {
 	internal static void EndZoneEnter() => SuppressDoorClose = false;
 
 	/// <summary>True if the zone's onEnter closes at least one UT_Door.</summary>
-	private static bool HasDoorClose(UT_TriggerZone zone) {
-		var ev = zone.onEnter;
+	private static bool HasDoorClose(UT_TriggerZone zone) => HasDoorClose(zone.onEnter);
+
+	private static bool HasDoorClose(UnityEventBase? ev) {
 		if (ev == null) return false;
 		for (int i = 0; i < ev.GetPersistentEventCount(); i++) {
 			if (ev.GetPersistentTarget(i) is UT_Door && ev.GetPersistentMethodName(i) == nameof(UT_Door.Close)) return true;
@@ -329,4 +360,9 @@ public static class Patch_SiloDoor_Enter {
 			return true;
 		}
 	}
+}
+
+[HarmonyPatch(typeof(UT_PlayerTriggerRadius), "RunEvent")]
+public static class Patch_SiloDoor_RadiusEnter {
+	private static bool Prefix(UT_PlayerTriggerRadius __instance) => SiloDoorSync.OnRadiusEnter(__instance);
 }
