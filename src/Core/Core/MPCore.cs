@@ -1179,6 +1179,7 @@ public class MPCore : MonoSingleton<MPCore> {
 		};
 		if (success) {
 			_MPSteamworks._currentLobby.SetData(MPKeys.LOBBY_VISIBILITY, args[0].ToLower());
+			MPConfig.LobbyVisibility = args[0].ToLower();
 			CommandConsole.Log(GetLog("CommandConsole.LobbyVisibilitySet", args[0]));
 		} else {
 			CommandConsole.LogError(GetLog("CommandConsole.LobbyVisibilitySetFailed"));

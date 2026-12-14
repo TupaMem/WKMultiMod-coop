@@ -28,6 +28,7 @@ public static partial class MPKeys {
 
 	public const string GAMEMODE_JSON = "gamemode";				// 游戏模式
 	public const string BIND_SYNC = "bind sync";                // 是否同步饰品/绑定
+	public const string REVIVE_PRICE = "revive price";			// roaches per team death for a revive
 	public const string ENEMY_SYNC = "enemy sync";				// 是否同步生物
 	public const string MAP_SYNC = "map sync";					// 主机地图生成输入与主路线 (Patch_MapSync)
 	public const string ALLOW_CHEATS = "allow cheats";			// 是否允许作弊

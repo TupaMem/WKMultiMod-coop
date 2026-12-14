@@ -26,12 +26,11 @@ public class Patch_UI_GamemodeScreen_Panel_CloseSettingsPanel {
 	}
 }
 
-/// <summary>FillSettings destroys the setting rows; re-add the max-players slider after every rebuild.</summary>
+/// <summary>FillSettings destroys the setting rows; re-add the rule rows after every rebuild.</summary>
 [HarmonyPatch(typeof(UI_GamemodeScreen_Panel), nameof(UI_GamemodeScreen_Panel.FillSettings))]
 public class Patch_UI_GamemodeScreen_Panel_FillSettings {
 	static void Postfix(UI_GamemodeScreen_Panel __instance) {
 		if (!LobbySync.UiOpen || LobbySync.ActivePanel != __instance) return;
-		LobbySync.Instance.BuildMaxPlayersSlider(__instance);
 		LobbySync.Instance.BuildRuleRows(__instance);
 	}
 }

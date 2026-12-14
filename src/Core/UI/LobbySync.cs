@@ -45,11 +45,8 @@ public class LobbySync : MonoSingleton<LobbySync> {
 	private float _nextPoll;
 
 	private GameObject? _avatarRoot;
-	private GameObject? _modeButton;
 	private GameObject? _teamButton;
 	private readonly Dictionary<ulong, GameObject> _avatars = new();
-	private GameObject? _maxPlayersRow;
-	private Slider? _maxPlayersSlider;
 	private readonly Dictionary<RuleKind, Toggle> _ruleToggles = new();
 	private bool _playTextMissingLogged;
 
@@ -132,7 +129,7 @@ public class LobbySync : MonoSingleton<LobbySync> {
 		RefreshTeamButtons();
 		HideMultiPlay(_panel, true);
 		UpdatePlayButton();
-		UpdateMaxPlayersLabel();
+		RefreshRuleRows();
 	}
 
 	#endregion
@@ -296,7 +293,6 @@ public class LobbySync : MonoSingleton<LobbySync> {
 		panel.ModeSetup();
 
 		BuildAvatarRow(panel);
-		BuildMaxPlayersSlider(panel);
 		UpdatePlayButton();
 	}
 
@@ -486,6 +482,8 @@ public class LobbySync : MonoSingleton<LobbySync> {
 		HideMultiPlay(_panel, false);
 		_leaveConfirmOpen = false;
 		_cardRow = null;
+		// the status text is a child of the PLAY button, which outlives the lobby
+		if (_statusLine != null) Destroy(_statusLine.gameObject);
 		_statusLine = null;
 		_playImageColor = null;
 		_playTextColor = null;
@@ -495,13 +493,9 @@ public class LobbySync : MonoSingleton<LobbySync> {
 		_avatars.Clear();
 		if (_avatarRoot != null) Destroy(_avatarRoot);
 		_avatarRoot = null;
-		if (_modeButton != null) Destroy(_modeButton);
-		_modeButton = null;
 		if (_teamButton != null) Destroy(_teamButton);
 		_teamButton = null;
-		if (_maxPlayersRow != null) Destroy(_maxPlayersRow);
-		_maxPlayersRow = null;
-		_maxPlayersSlider = null;
+		RestoreSettingsScroll();
 	}
 
 	#endregion
@@ -588,6 +582,7 @@ public class LobbySync : MonoSingleton<LobbySync> {
 		RefreshRuleRows();
 
 		var play = FindPlayButton(_panel);
+		EnsureStatusLine(play);
 		if (_lateJoin) {
 			SetPlayText(play, Localization.Get("LobbySync.JoinRun"));
 			SetPlayLook(play, PlayLook.Normal);
@@ -665,7 +660,17 @@ public class LobbySync : MonoSingleton<LobbySync> {
 
 	#region[Host rules shown in the lobby]
 
-	private enum RuleKind { Pvp, Cheats, BindSync }
+	private enum RuleKind { Pvp, Cheats, BindSync, Mode, MaxPlayers, Visibility, RevivePrice }
+
+	// rows with more than two values: a click steps to the next value, the title shows the current one
+	private static bool IsCycle(RuleKind kind) => kind >= RuleKind.Mode && kind != RuleKind.RevivePrice;
+	private readonly Dictionary<RuleKind, (TMP_Text? title, string key)> _ruleTitles = new();
+	private static readonly string[] VISIBILITIES = { "public", "friends", "private" };
+	// revive slider: steps 0..10 are 0..50 roaches per death (0 = free), the last step turns revives off
+	private const int REVIVE_STEP = 5;
+	private const int REVIVE_OFF_STEP = 11;
+	private Slider? _reviveSlider;
+	private TMP_Text? _reviveLabel;
 
 	/// <summary>Writes the play label to the panel and to the text of the button the player sees.</summary>
 	private void SetPlayText(Button? play, string text) {
@@ -691,6 +696,7 @@ public class LobbySync : MonoSingleton<LobbySync> {
 		}
 		foreach (var row in old) DestroyImmediate(row);
 		_ruleToggles.Clear();
+		_ruleTitles.Clear();
 		try {
 			// the game's row prefab: a gamemode without settings has no row of its own to copy
 			var template = panel.gamemodeSettingAsset != null ? panel.gamemodeSettingAsset : FindRowPrefab();
@@ -701,6 +707,11 @@ public class LobbySync : MonoSingleton<LobbySync> {
 			AddRuleRow(panel, template, "PvP", RuleKind.Pvp, "LobbySync.RulePvp", "LobbySync.RulePvpDesc");
 			AddRuleRow(panel, template, "Cheats", RuleKind.Cheats, "LobbySync.RuleCheats", "LobbySync.RuleCheatsDesc");
 			AddRuleRow(panel, template, "BindSync", RuleKind.BindSync, "LobbySync.RuleBindSync", "LobbySync.RuleBindSyncDesc");
+			AddRuleRow(panel, template, "Mode", RuleKind.Mode, "LobbySync.RuleMode", "LobbySync.RuleModeDesc");
+			AddRuleRow(panel, template, "MaxPlayers", RuleKind.MaxPlayers, "LobbySync.RuleMaxPlayers", "LobbySync.RuleMaxPlayersDesc");
+			AddRuleRow(panel, template, "Visibility", RuleKind.Visibility, "LobbySync.RuleVisibility", "LobbySync.RuleVisibilityDesc");
+			AddReviveSlider(panel);
+			EnsureSettingsScroll(panel);
 			RefreshRuleRows();
 		} catch (Exception ex) {
 			MPMain.LogError($"[LobbySync] lobby rules: {ex}");
@@ -736,6 +747,15 @@ public class LobbySync : MonoSingleton<LobbySync> {
 		toggle.onValueChanged.AddListener(value => OnRuleToggled(kind, value));
 		toggle.SetIsOnWithoutNotify(false);
 		_ruleToggles[kind] = toggle;
+		_ruleTitles[kind] = (title, titleKey);
+		// mod rows are lower than the game's: ten rows have to share the box
+		var rect = (RectTransform)row.transform;
+		float height = rect.rect.height > 1f ? rect.rect.height : rect.sizeDelta.y;
+		if (height > 1f) {
+			var element = row.GetComponent<LayoutElement>() ?? row.AddComponent<LayoutElement>();
+			element.preferredHeight = element.minHeight = height * ROW_SCALE;
+			rect.sizeDelta = new Vector2(rect.sizeDelta.x, height * ROW_SCALE);
+		}
 	}
 
 	/// <summary>Shows the current rule values; clients see the host's values and cannot change them.</summary>
@@ -744,6 +764,12 @@ public class LobbySync : MonoSingleton<LobbySync> {
 		SetRuleToggle(RuleKind.Pvp, TeamRuleManager.GetRule(MPKeys.DEFAULT_TEAM, MPKeys.DEFAULT_TEAM, RuleType.Pvp));
 		SetRuleToggle(RuleKind.Cheats, MPCore.IsAllowCheats);
 		SetRuleToggle(RuleKind.BindSync, CurrentBindSync());
+		RefreshReviveSlider();
+		foreach (var kv in _ruleTitles) {
+			if (!IsCycle(kv.Key) || kv.Value.title == null) continue;
+			string text = Localization.Get(kv.Value.key, CycleValueText(kv.Key));
+			if (kv.Value.title.text != text) kv.Value.title.text = text;
+		}
 		foreach (var toggle in _ruleToggles.Values) {
 			if (toggle != null) toggle.interactable = MPSteamworks.IsHost;
 		}
@@ -769,6 +795,21 @@ public class LobbySync : MonoSingleton<LobbySync> {
 		}
 		try {
 			switch (kind) {
+				case RuleKind.Mode:
+					OnModeClicked();
+					break;
+				case RuleKind.MaxPlayers:
+					OnMaxPlayersClicked();
+					break;
+				case RuleKind.Visibility: {
+					string next = VISIBILITIES[(Array.IndexOf(VISIBILITIES, CurrentVisibility()) + 1) % VISIBILITIES.Length];
+					if (MPSteamworks.Instance.ApplyVisibility(next)) {
+						MPSteamworks.Instance.SetLobbyData(MPKeys.LOBBY_VISIBILITY, next);
+						MPConfig.LobbyVisibility = next;
+					}
+					break;
+				}
+
 				case RuleKind.Pvp:
 					MPCore.Instance.SetPvp(new[] { value.ToString() });
 					break;
@@ -784,7 +825,183 @@ public class LobbySync : MonoSingleton<LobbySync> {
 			MPMain.LogError($"[LobbySync] lobby rule {kind}: {ex}");
 		}
 		RefreshRuleRows();
+		// a stepping row keeps its box empty: the value is in the title
+		if (IsCycle(kind) && _ruleToggles.TryGetValue(kind, out var cycled) && cycled != null) cycled.SetIsOnWithoutNotify(false);
 	}
+
+	private static string CurrentVisibility() {
+		try {
+			string raw = MPSteamworks.Instance._currentLobby.GetData(MPKeys.LOBBY_VISIBILITY);
+			return Array.IndexOf(VISIBILITIES, raw) >= 0 ? raw : "public";
+		} catch {
+			return "public";
+		}
+	}
+
+	/// <summary>The current value of a stepping row, as its title shows it.</summary>
+	private string CycleValueText(RuleKind kind) {
+		switch (kind) {
+			case RuleKind.Mode:
+				return Localization.Get(CurrentModeIsTeams() ? "LobbySync.ValueTeams" : "LobbySync.ValueSolo");
+			case RuleKind.MaxPlayers:
+				return CurrentMaxPlayers().ToString();
+			case RuleKind.Visibility:
+				return Localization.Get("LobbySync.Value_" + CurrentVisibility());
+			default:
+				return "";
+		}
+	}
+
+	#region[Revive price slider]
+
+	/// <summary>A slider row (a copy of the game's mouse sensitivity row) for the revive price per team death.</summary>
+	private void AddReviveSlider(UI_GamemodeScreen_Panel panel) {
+		_reviveSlider = null;
+		_reviveLabel = null;
+		try {
+			var template = FindTemplate("Slider - Mouse Sensitivity X");
+			if (template == null) {
+				MPMain.LogWarning("[LobbySync] slider template not found; no revive price row");
+				return;
+			}
+			var row = Instantiate(template.gameObject, panel.settingRoot, false);
+			row.name = "MP Rule - RevivePrice";   // BuildRuleRows removes it with the other mod rows
+			row.SetActive(true);
+			foreach (var behaviour in row.GetComponentsInChildren<MonoBehaviour>(true)) {
+				if (behaviour == null) continue;
+				string typeName = behaviour.GetType().Name;
+				// the game's binders would write the mouse sensitivity
+				if (typeName == "SliderSettingBinder" || typeName == "TextSettingsBinder"
+					|| typeName == "SubmitSlider" || typeName == "DisableOnConsole") {
+					DestroyImmediate(behaviour);
+				}
+			}
+			var valueText = row.transform.Find("Value (1)");
+			if (valueText != null) Destroy(valueText.gameObject);
+			_reviveLabel = row.GetComponent<TMP_Text>();
+
+			var sliderTransform = row.transform.Find("Slider");
+			if (sliderTransform == null) return;
+			var slider = sliderTransform.GetComponent<Slider>() ?? sliderTransform.gameObject.AddComponent<Slider>();
+			slider.fillRect = sliderTransform.Find("Fill Area/Fill") as RectTransform;
+			slider.handleRect = sliderTransform.Find("Handle Slide Area/Handle") as RectTransform;
+			slider.targetGraphic = slider.handleRect?.GetComponent<Image>();
+			slider.direction = Slider.Direction.LeftToRight;
+			slider.minValue = 0f;
+			slider.maxValue = REVIVE_OFF_STEP;
+			slider.wholeNumbers = true;
+			slider.onValueChanged.RemoveAllListeners();
+			slider.onValueChanged.AddListener(OnReviveSliderChanged);
+			_reviveSlider = slider;
+			RefreshReviveSlider();
+		} catch (Exception ex) {
+			MPMain.LogError($"[LobbySync] revive slider: {ex}");
+		}
+	}
+
+	private static int PriceToStep(int price) =>
+		price < 0 ? REVIVE_OFF_STEP : Mathf.Clamp(Mathf.RoundToInt(price / (float)REVIVE_STEP), 0, REVIVE_OFF_STEP - 1);
+
+	private static int StepToPrice(int step) => step >= REVIVE_OFF_STEP ? -1 : step * REVIVE_STEP;
+
+	private void OnReviveSliderChanged(float value) {
+		if (!UiOpen || !MPSteamworks.IsHost || !InLobbyPhase) {
+			RefreshReviveSlider();
+			return;
+		}
+		int price = StepToPrice(Mathf.RoundToInt(value));
+		try {
+			MPSteamworks.Instance.SetLobbyData(MPKeys.REVIVE_PRICE, price.ToString());
+			MPConfig.RevivePrice = price;
+		} catch (Exception ex) {
+			MPMain.LogError($"[LobbySync] revive price: {ex}");
+		}
+		RefreshReviveSlider(price);
+	}
+
+	/// <summary>Shows the host's price; clients see it and cannot move the handle.</summary>
+	private void RefreshReviveSlider(int? price = null) {
+		int value = price ?? WKMPMod.World.GhostSync.PricePerDeath;
+		if (_reviveSlider != null) {
+			_reviveSlider.interactable = MPSteamworks.IsHost;
+			int step = PriceToStep(value);
+			if (Mathf.RoundToInt(_reviveSlider.value) != step) _reviveSlider.SetValueWithoutNotify(step);
+		}
+		if (_reviveLabel != null) {
+			string text = Localization.Get("LobbySync.RuleRevivePrice",
+				value < 0 ? Localization.Get("LobbySync.ValueReviveOff")
+				: value == 0 ? Localization.Get("LobbySync.ValueFree")
+				: Localization.Get("LobbySync.ValuePerDeath", value));
+			if (_reviveLabel.text != text) _reviveLabel.text = text;
+		}
+	}
+
+	#endregion
+
+	#region[Settings list scroll]
+
+	// the mod rows can overflow the settings box: the list scrolls while the lobby is open, and is put back after
+	private const float ROW_SCALE = 0.75f;
+	private ScrollRect? _addedScroll;
+	private RectMask2D? _addedMask;
+	private ContentSizeFitter? _addedFitter;
+	private RectTransform? _scrollContent;
+	private (Vector2 anchorMin, Vector2 anchorMax, Vector2 pivot, Vector2 pos, Vector2 size) _contentRect;
+
+	private void EnsureSettingsScroll(UI_GamemodeScreen_Panel panel) {
+		if (_addedScroll != null || panel.settingRoot == null) return;
+		var content = panel.settingRoot as RectTransform;
+		var viewport = content != null ? content.parent as RectTransform : null;
+		if (content == null || viewport == null) return;
+		// the game's own scroll view already does it
+		if (content.GetComponentInParent<ScrollRect>(true) != null) return;
+		try {
+			_scrollContent = content;
+			_contentRect = (content.anchorMin, content.anchorMax, content.pivot, content.anchoredPosition, content.sizeDelta);
+			float top = content.anchoredPosition.y;
+			// grow downward from the top edge, as wide as before
+			content.anchorMin = new Vector2(content.anchorMin.x, 1f);
+			content.anchorMax = new Vector2(content.anchorMax.x, 1f);
+			content.pivot = new Vector2(content.pivot.x, 1f);
+			if (content.GetComponent<LayoutGroup>() != null && content.GetComponent<ContentSizeFitter>() == null) {
+				_addedFitter = content.gameObject.AddComponent<ContentSizeFitter>();
+				_addedFitter.verticalFit = ContentSizeFitter.FitMode.PreferredSize;
+			}
+			if (viewport.GetComponent<RectMask2D>() == null && viewport.GetComponent<Mask>() == null)
+				_addedMask = viewport.gameObject.AddComponent<RectMask2D>();
+			_addedScroll = viewport.gameObject.AddComponent<ScrollRect>();
+			_addedScroll.content = content;
+			_addedScroll.viewport = viewport;
+			_addedScroll.horizontal = false;
+			_addedScroll.vertical = true;
+			_addedScroll.movementType = ScrollRect.MovementType.Clamped;
+			_addedScroll.scrollSensitivity = 30f;
+			_addedScroll.verticalNormalizedPosition = 1f;
+			MPMain.LogInfo($"[LobbySync] settings list scrolls (top {top:0.#})");
+		} catch (Exception ex) {
+			MPMain.LogError($"[LobbySync] settings scroll: {ex}");
+			RestoreSettingsScroll();
+		}
+	}
+
+	private void RestoreSettingsScroll() {
+		if (_addedScroll != null) Destroy(_addedScroll);
+		if (_addedMask != null) Destroy(_addedMask);
+		if (_addedFitter != null) Destroy(_addedFitter);
+		if (_scrollContent != null) {
+			_scrollContent.anchorMin = _contentRect.anchorMin;
+			_scrollContent.anchorMax = _contentRect.anchorMax;
+			_scrollContent.pivot = _contentRect.pivot;
+			_scrollContent.anchoredPosition = _contentRect.pos;
+			_scrollContent.sizeDelta = _contentRect.size;
+		}
+		_addedScroll = null;
+		_addedMask = null;
+		_addedFitter = null;
+		_scrollContent = null;
+	}
+
+	#endregion
 
 	#endregion
 
@@ -816,7 +1033,7 @@ public class LobbySync : MonoSingleton<LobbySync> {
 	#region[Avatars]
 
 	private const float CARD_WIDTH = 132f;
-	private const float CARD_HEIGHT = 104f;
+	private const float CARD_HEIGHT = 86f;   // picture + name; readiness is a dot on the picture
 	private const float AVATAR_PX = 58f;   // 10% smaller than 64
 
 	// optimistic UI: the lobby / member data round-trip through Steam takes a moment
@@ -860,20 +1077,8 @@ public class LobbySync : MonoSingleton<LobbySync> {
 			fitter.horizontalFit = ContentSizeFitter.FitMode.PreferredSize;
 			fitter.verticalFit = ContentSizeFitter.FitMode.PreferredSize;
 			_cardRow = _avatarRoot;
-
-			// one line under the cards says what the lobby waits for
-			_statusLine = NewText("MP Lobby Status", _avatarRoot.transform, GetPanelFont(panel), 15f, Color.white, TextAlignmentOptions.TopLeft);
-			_statusLine.richText = false;
-			_statusLine.textWrappingMode = TextWrappingModes.Normal;
-			_statusLine.outlineWidth = 0.15f;
-			_statusLine.outlineColor = Color.black;
-			((RectTransform)_statusLine.transform).sizeDelta = new Vector2(STATUS_WIDTH, 60f);
 		}
 
-		if (_modeButton == null || _modeButton.transform.parent != tab) {
-			if (_modeButton != null) Destroy(_modeButton);
-			_modeButton = CreateTextButton(tab, "MP Coop Mode", OnModeClicked);
-		}
 		if (_teamButton == null || _teamButton.transform.parent != tab) {
 			if (_teamButton != null) Destroy(_teamButton);
 			_teamButton = CreateTextButton(tab, "MP Coop Team", OnTeamClicked);
@@ -886,7 +1091,6 @@ public class LobbySync : MonoSingleton<LobbySync> {
 
 	private GameObject? _cardRow;
 	private TextMeshProUGUI? _statusLine;
-	private const float STATUS_WIDTH = 280f;
 
 	/// <summary>The mod's MULTI PLAY button belongs to the single-player screen, not to the lobby.</summary>
 	private static void HideMultiPlay(UI_GamemodeScreen_Panel? panel, bool hide) {
@@ -930,7 +1134,9 @@ public class LobbySync : MonoSingleton<LobbySync> {
 		_pendingMode = teams ? WKMPMod.World.CoopTeams.MODE_TEAMS : WKMPMod.World.CoopTeams.MODE_SOLO;
 		_pendingModeTime = Time.unscaledTime;
 		WKMPMod.World.CoopTeams.SetMode(teams);
+		MPConfig.CoopMode = _pendingMode;
 		RefreshTeamButtons();
+		RefreshRuleRows();
 	}
 
 	private void OnTeamClicked() {
@@ -966,17 +1172,14 @@ public class LobbySync : MonoSingleton<LobbySync> {
 
 	private void RefreshTeamButtons() {
 		bool teams = CurrentModeIsTeams();
-		if (_modeButton != null) {
-			SetButtonText(_modeButton, Localization.Get(teams ? "LobbySync.ModeTeams" : "LobbySync.ModeSolo"));
-			var b = _modeButton.GetComponent<Button>();
-			if (b != null) b.interactable = MPSteamworks.IsHost;
-		}
 		if (_teamButton != null) {
 			if (_teamButton.activeSelf != teams) _teamButton.SetActive(teams);
 			string team = CurrentOwnTeam();
 			SetButtonText(_teamButton, team == ""
 				? Localization.Get("LobbySync.NoTeam")
-				: Localization.Get("LobbySync.Team", team));
+				: Localization.Get("LobbySync.Team", WKMPMod.World.CoopTeams.ColorName(team)));
+			var label = _teamButton.GetComponentInChildren<TMP_Text>(true);
+			if (label != null) label.color = WKMPMod.World.CoopTeams.ColorOf(team);
 		}
 	}
 
@@ -1015,25 +1218,24 @@ public class LobbySync : MonoSingleton<LobbySync> {
 			}
 			card.transform.SetSiblingIndex(i);
 
-			bool ready = IsReady(id);
-			var frame = card.transform.Find("Frame")?.GetComponent<Image>();
-			if (frame != null) frame.color = ready ? new Color(0.25f, 0.85f, 0.35f, 1f) : new Color(0.85f, 0.25f, 0.2f, 1f);
-
-			var status = card.transform.Find("Status")?.GetComponent<TMP_Text>();
-			if (status != null) {
-				status.text = Localization.Get(ready ? "LobbySync.StatusReady" : "LobbySync.StatusNotReady");
-				status.color = Color.white;
-				var band = card.transform.Find("StatusBand")?.GetComponent<Image>();
-				if (band != null) band.color = ready ? new Color(0.16f, 0.5f, 0.24f, 0.95f) : new Color(0.5f, 0.16f, 0.14f, 0.95f);
-			}
+			bool ready = IsReady(id) || members.Count == 1;
+			// readiness is the dot on the picture's corner, as Discord shows presence
+			var dot = card.transform.Find("Frame/ReadyDot/Fill")?.GetComponent<Image>();
+			if (dot != null) dot.color = ready ? READY_COLOR : NOT_READY_COLOR;
 
 			var badge = card.transform.Find("Frame/Badge")?.GetComponent<TMP_Text>();
 			if (badge != null) {
 				string team = id == MPSteamworks.UserSteamId ? CurrentOwnTeam() : WKMPMod.World.CoopTeams.TeamOf(id);
 				var parts = new List<string>();
 				if (id == hostId) parts.Add(Localization.Get("LobbySync.BadgeHost"));
-				if (teams && team != "") parts.Add(Localization.Get("LobbySync.BadgeTeam", team));
 				badge.text = string.Join(" ", parts);
+				// the team is a colour: the picture's outline and the name
+				bool inTeam = teams && team != "";
+				var teamColor = WKMPMod.World.CoopTeams.ColorOf(team);
+				var frame = card.transform.Find("Frame")?.GetComponent<Image>();
+				if (frame != null) frame.color = inTeam ? teamColor : NO_TEAM_COLOR;
+				var nameText = card.transform.Find("Name")?.GetComponent<TMP_Text>();
+				if (nameText != null) nameText.color = inTeam ? teamColor : Color.white;
 			}
 
 			// the host manages the others from their cards
@@ -1047,10 +1249,27 @@ public class LobbySync : MonoSingleton<LobbySync> {
 		RefreshStatusLine(members, hostId);
 	}
 
+	/// <summary>The status text hangs under the PLAY button, as wide as the button: the action and its reason together.</summary>
+	private void EnsureStatusLine(Button? play) {
+		if (play == null || _panel == null) return;
+		if (_statusLine != null && _statusLine.transform.parent == play.transform) return;
+		if (_statusLine != null) Destroy(_statusLine.gameObject);
+		_statusLine = NewText("MP Lobby Status", play.transform, GetPanelFont(_panel), 17f, Color.white, TextAlignmentOptions.Top);
+		_statusLine.richText = false;
+		_statusLine.textWrappingMode = TextWrappingModes.Normal;
+		_statusLine.outlineWidth = 0.15f;
+		_statusLine.outlineColor = Color.black;
+		var rect = (RectTransform)_statusLine.transform;
+		rect.anchorMin = new Vector2(0f, 0f);
+		rect.anchorMax = new Vector2(1f, 0f);
+		rect.pivot = new Vector2(0.5f, 1f);
+		rect.anchoredPosition = new Vector2(0f, -10f);
+		rect.sizeDelta = new Vector2(0f, 60f);
+	}
+
 	/// <summary>What the lobby waits for, in words: who is not ready, or who presses what next.</summary>
 	private void RefreshStatusLine(List<Friend> members, ulong hostId) {
 		if (_statusLine == null) return;
-		_statusLine.transform.SetAsLastSibling();
 		string text;
 		if (_lateJoin) {
 			text = Localization.Get("LobbySync.StatusLateJoin");
@@ -1099,7 +1318,7 @@ public class LobbySync : MonoSingleton<LobbySync> {
 		frameRect.anchoredPosition = Vector2.zero;
 		frameRect.sizeDelta = new Vector2(AVATAR_PX, AVATAR_PX);
 		var frame = frameGo.GetComponent<Image>();
-		frame.color = new Color(0.85f, 0.25f, 0.2f, 1f);
+		frame.color = NO_TEAM_COLOR;
 		var button = frameGo.GetComponent<Button>();
 		button.targetGraphic = frame;
 		button.onClick.AddListener(() => OnAvatarClicked(friend.Id.Value));
@@ -1127,8 +1346,8 @@ public class LobbySync : MonoSingleton<LobbySync> {
 		var pictureRect = (RectTransform)pictureGo.transform;
 		pictureRect.anchorMin = Vector2.zero;
 		pictureRect.anchorMax = Vector2.one;
-		pictureRect.offsetMin = new Vector2(2f, 2f);   // border width (was 4)
-		pictureRect.offsetMax = new Vector2(-2f, -2f);
+		pictureRect.offsetMin = new Vector2(3f, 3f);   // outline width: the team colour
+		pictureRect.offsetMax = new Vector2(-3f, -3f);
 		var picture = pictureGo.GetComponent<Image>();
 		picture.preserveAspect = false; // the picture fills the frame exactly: equal 2 px border on all sides
 		picture.color = new Color(0.12f, 0.12f, 0.12f, 1f);
@@ -1144,26 +1363,58 @@ public class LobbySync : MonoSingleton<LobbySync> {
 		badge.fontStyle = FontStyles.Bold;
 		badge.outlineColor = Color.black;
 
+		// ready dot on the picture's bottom-right corner: a dark ring around a green / red disc
+		var ring = NewCircle("ReadyDot", frameGo.transform, new Color(0.08f, 0.08f, 0.09f, 1f), 22f);
+		var ringRect = (RectTransform)ring.transform;
+		ringRect.anchorMin = ringRect.anchorMax = new Vector2(1f, 0f);
+		ringRect.anchoredPosition = new Vector2(-3f, 3f);
+		NewCircle("Fill", ring.transform, NOT_READY_COLOR, 15f);
+
 		var name = NewText("Name", go.transform, font, 15.3f, Color.white, TextAlignmentOptions.TopLeft);
 		PlaceBelow((RectTransform)name.transform, AVATAR_PX + 2f, 24f, CARD_WIDTH);
 		name.text = friend.Name;
 		name.enableWordWrapping = false;
 		name.overflowMode = TextOverflowModes.Overflow; // Ellipsis hid the line: the rect was shorter than the line height
 
-		// the coloured band is its own object under the label: one object cannot carry two graphics
-		var bandGo = new GameObject("StatusBand", typeof(RectTransform), typeof(Image));
-		bandGo.transform.SetParent(go.transform, false);
-		bandGo.GetComponent<Image>().raycastTarget = false;
-		PlaceBelow((RectTransform)bandGo.transform, AVATAR_PX + 26f, 16f, AVATAR_PX);
-		var status = NewText("Status", go.transform, font, 12.75f, Color.white, TextAlignmentOptions.Center);
-		status.fontStyle = FontStyles.Bold;
-		status.textWrappingMode = TextWrappingModes.NoWrap;
-		status.enableAutoSizing = true;   // "NOT READY" shrinks to the picture's width
-		status.fontSizeMin = 7f;
-		status.fontSizeMax = 12.75f;
-		PlaceBelow((RectTransform)status.transform, AVATAR_PX + 26f, 16f, AVATAR_PX);
-
 		return go;
+	}
+
+	private static readonly Color READY_COLOR = new Color(0.14f, 0.65f, 0.35f, 1f);     // Discord online green
+	private static readonly Color NOT_READY_COLOR = new Color(0.95f, 0.25f, 0.26f, 1f); // Discord do-not-disturb red
+	private static readonly Color NO_TEAM_COLOR = new Color(0.55f, 0.55f, 0.58f, 1f);
+
+	private static Sprite? _circle;
+
+	/// <summary>A disc sprite made once at runtime (the game ships no plain circle for UI).</summary>
+	private static Sprite Circle() {
+		if (_circle != null) return _circle;
+		const int size = 64;
+		var texture = new Texture2D(size, size, TextureFormat.RGBA32, false) { filterMode = FilterMode.Bilinear };
+		var pixels = new Color32[size * size];
+		float r = size / 2f;
+		for (int y = 0; y < size; y++) {
+			for (int x = 0; x < size; x++) {
+				float dx = x + 0.5f - r, dy = y + 0.5f - r;
+				// one pixel of anti-aliased edge
+				float a = Mathf.Clamp01(r - Mathf.Sqrt(dx * dx + dy * dy));
+				pixels[y * size + x] = new Color32(255, 255, 255, (byte)(a * 255));
+			}
+		}
+		texture.SetPixels32(pixels);
+		texture.Apply();
+		_circle = Sprite.Create(texture, new Rect(0, 0, size, size), new Vector2(0.5f, 0.5f));
+		return _circle;
+	}
+
+	private static Image NewCircle(string name, Transform parent, Color color, float diameter) {
+		var go = new GameObject(name, typeof(RectTransform), typeof(Image));
+		go.transform.SetParent(parent, false);
+		var image = go.GetComponent<Image>();
+		image.sprite = Circle();
+		image.color = color;
+		image.raycastTarget = false;
+		((RectTransform)go.transform).sizeDelta = new Vector2(diameter, diameter);
+		return image;
 	}
 
 	private static TextMeshProUGUI NewText(string name, Transform parent, TMP_FontAsset? font, float size, Color color, TextAlignmentOptions align) {
@@ -1304,90 +1555,17 @@ public class LobbySync : MonoSingleton<LobbySync> {
 
 	#region[Max players slider]
 
-	public void BuildMaxPlayersSlider(UI_GamemodeScreen_Panel panel) {
-		if (!UiOpen || panel == null || panel.settingRoot == null) return;
-
-		if (_maxPlayersRow != null) {
-			Destroy(_maxPlayersRow);
-			_maxPlayersRow = null;
-			_maxPlayersSlider = null;
-		}
-
-		try {
-			var template = FindTemplate("Slider - Mouse Sensitivity X");
-			if (template == null) {
-				MPMain.LogWarning("[LobbySync] max players slider template not found");
-				return;
-			}
-
-			_maxPlayersRow = Instantiate(template.gameObject, panel.settingRoot, false);
-			_maxPlayersRow.name = "MP Max Players";
-			_maxPlayersRow.SetActive(true);
-
-			foreach (var behaviour in _maxPlayersRow.GetComponentsInChildren<MonoBehaviour>(true)) {
-				if (behaviour == null) continue;
-				string typeName = behaviour.GetType().Name;
-				if (typeName == "SliderSettingBinder"
-					|| typeName == "TextSettingsBinder"
-					|| typeName == "SubmitSlider"
-					|| typeName == "DisableOnConsole") {
-					DestroyImmediate(behaviour);
-				}
-			}
-
-			var valueText = _maxPlayersRow.transform.Find("Value (1)");
-			if (valueText != null) Destroy(valueText.gameObject);
-
-			var sliderTransform = _maxPlayersRow.transform.Find("Slider");
-			if (sliderTransform == null) return;
-
-			var slider = sliderTransform.gameObject.AddComponent<Slider>();
-			var fill = sliderTransform.Find("Fill Area/Fill") as RectTransform;
-			var handle = sliderTransform.Find("Handle Slide Area/Handle") as RectTransform;
-			slider.fillRect = fill;
-			slider.handleRect = handle;
-			slider.targetGraphic = handle?.GetComponent<Image>();
-			slider.direction = Slider.Direction.LeftToRight;
-			slider.minValue = 2f;
-			slider.maxValue = 8f;
-			slider.wholeNumbers = true;
-			slider.interactable = MPSteamworks.IsHost;
-			// clients only see the number
-			if (!MPSteamworks.IsHost) sliderTransform.gameObject.SetActive(false);
-
-			int max = CurrentMaxPlayers();
-			slider.SetValueWithoutNotify(max);
-			slider.onValueChanged.AddListener(OnMaxPlayersChanged);
-			_maxPlayersSlider = slider;
-
-			UpdateMaxPlayersLabel();
-		} catch (Exception ex) {
-			MPMain.LogError($"[LobbySync] max players slider: {ex}");
-		}
-	}
-
-	private void OnMaxPlayersChanged(float value) {
+	private void OnMaxPlayersClicked() {
 		if (!MPSteamworks.IsHost) return;
 		try {
 			int members = Mathf.Max(2, MPSteamworks.Instance.Members.Count);
-			int max = Mathf.Clamp(Mathf.RoundToInt(value), members, 8);
-			MPSteamworks.Instance._currentLobby.MaxMembers = max;
-			_maxPlayersSlider?.SetValueWithoutNotify(max);
-			UpdateMaxPlayersLabel();
+			int next = CurrentMaxPlayers() + 1;
+			if (next > 8 || next < members) next = members;
+			MPSteamworks.Instance._currentLobby.MaxMembers = next;
+			MPConfig.MaxPlayers = next;
+			RefreshRuleRows();
 		} catch (Exception ex) {
 			MPMain.LogError($"[LobbySync] set max players: {ex}");
-		}
-	}
-
-	private void UpdateMaxPlayersLabel() {
-		if (_maxPlayersRow == null) return;
-		int max = CurrentMaxPlayers();
-		var label = _maxPlayersRow.GetComponent<TMP_Text>();
-		if (label != null) {
-			label.text = Localization.Get("LobbySync.MaxPlayers", max);
-		}
-		if (!MPSteamworks.IsHost && _maxPlayersSlider != null) {
-			_maxPlayersSlider.SetValueWithoutNotify(max);
 		}
 	}
 
@@ -1476,7 +1654,6 @@ public class LobbySync : MonoSingleton<LobbySync> {
 		if (MPSteamworks.IsHost && InLobbyPhase) PublishHostSettings();
 		// rebuild the rows so the new host/client lock state takes effect
 		_panel?.ModeSetup();
-		if (_panel != null) BuildMaxPlayersSlider(_panel);
 		RefreshAvatars();
 		UpdatePlayButton();
 	}

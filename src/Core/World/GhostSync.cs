@@ -171,7 +171,7 @@ public class GhostSync : Singleton<GhostSync>, ISyncModule {
 	public static bool ReviveAvailable {
 		get {
 			try {
-				return MPCore.IsInLobby && CL_GameManager.gMan != null && !CL_GameManager.IsIronKnuckle();
+				return MPCore.IsInLobby && CL_GameManager.gMan != null && !CL_GameManager.IsIronKnuckle() && RevivesEnabled;
 			} catch {
 				return false;
 			}
@@ -194,10 +194,27 @@ public class GhostSync : Singleton<GhostSync>, ISyncModule {
 		}
 	}
 
-	/// <summary>Revive price of a ghost: 10 x deaths of the ghost's team (solo: its own deaths), capped at 99.</summary>
+	/// <summary>
+	/// Revive price of a ghost: the host's price per death (lobby setting, 10 by default, 0 = free) x deaths of the
+	/// ghost's team (solo: its own deaths), capped at 99.
+	/// </summary>
 	public static int PriceFor(IDType ghost) {
 		Instance._deaths.TryGetValue(CoopTeams.KeyOf(ghost), out int deaths);
-		return Mathf.Min(99, Math.Max(1, deaths) * 10);
+		return Mathf.Min(99, Math.Max(1, deaths) * Math.Max(0, PricePerDeath));
+	}
+
+	/// <summary>The host did not turn revives off in the lobby (price per death -1).</summary>
+	public static bool RevivesEnabled => PricePerDeath >= 0;
+
+	public static int PricePerDeath {
+		get {
+			try {
+				string raw = MPSteamworks.Instance._currentLobby.GetData(MPKeys.REVIVE_PRICE);
+				return int.TryParse(raw, out int price) && price >= -1 ? price : 10;
+			} catch {
+				return 10;
+			}
+		}
 	}
 
 	/// <summary>

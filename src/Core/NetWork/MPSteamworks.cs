@@ -442,6 +442,13 @@ public class MPSteamworks : MonoSingleton<MPSteamworks>, ISocketManager {
 	/// <summary>
 	/// 处理消息队列: 消息队列->ReceiveSteamData总线
 	/// </summary>
+	/// <summary>Sets the Steam lobby type: public, friends or private (anything else is public).</summary>
+	public bool ApplyVisibility(string visibility) => visibility switch {
+		"friends" => _currentLobby.SetFriendsOnly(),
+		"private" => _currentLobby.SetPrivate(),
+		_ => _currentLobby.SetPublic(),
+	};
+
 	#region[Kick]
 
 	private HashSet<ulong> _kicked = new();
@@ -690,7 +697,7 @@ public class MPSteamworks : MonoSingleton<MPSteamworks>, ISocketManager {
 			// 设置大厅信息
 			SetLobbyData(GetDefaultLobbyData());
 			SetLobbyData(lobbyData);
-			_currentLobby.SetPublic();
+			ApplyVisibility(MPConfig.LobbyVisibility);
 			_currentLobby.SetJoinable(true);
 			_currentLobby.Owner = new Friend(SteamClient.SteamId);
 
@@ -1182,7 +1189,9 @@ public class MPSteamworks : MonoSingleton<MPSteamworks>, ISocketManager {
 		dict[MPKeys.VERSION] = Application.version;
 		dict[MPKeys.MOD_VERSION] = MPMain.PLUGIN_VERSION;
 		dict[MPKeys.OWNER_NAME] = UserSteamId.ToString();
-		dict[MPKeys.LOBBY_VISIBILITY] = "public";
+		dict[MPKeys.LOBBY_VISIBILITY] = MPConfig.LobbyVisibility;
+		dict[MPKeys.REVIVE_PRICE] = MPConfig.RevivePrice.ToString();
+		dict[WKMPMod.World.CoopTeams.LOBBY_MODE] = MPConfig.CoopMode;
 		dict[MPKeys.LOBBY_PHASE] = "lobby";
 		dict[MPKeys.ALLOW_CHEATS] = MPConfig.AllowCheats.ToString();
 		dict[MPKeys.ENEMY_SYNC] = MPConfig.EnemySync.ToString();

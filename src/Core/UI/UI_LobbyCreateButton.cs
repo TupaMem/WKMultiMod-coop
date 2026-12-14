@@ -58,7 +58,7 @@ public class UI_LobbyCreateButton : MonoBehaviour {
 
 		try {
 			// 直接 await 异步版本
-			bool success = await MPSteamworks.Instance.CreateRoomAsync(8, lobbyData);
+			bool success = await MPSteamworks.Instance.CreateRoomAsync(MPConfig.MaxPlayers, lobbyData);
 
 			if (this == null || gameObject == null) return;
 

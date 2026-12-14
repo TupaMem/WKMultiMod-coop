@@ -27,6 +27,8 @@ public static class ReviveUI {
 	public static void Initialize(OS_Filesystem fs, OS_Manager? os = null) {
 		try {
 			if (fs?.desktop == null || fs.desktop.subFiles == null) return;
+			// the host turned revives off in the lobby: no folder, no station button
+			if (!GhostSync.RevivesEnabled) return;
 
 			bool savePage = false;
 			bool perkPage = false;

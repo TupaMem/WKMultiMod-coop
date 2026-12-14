@@ -172,6 +172,33 @@ public class MPConfig {
 		set { _enemysync.Value = value; }
 	}
 
+	private static ConfigEntry<string> _lobbyVisibility;
+	/// <summary>public | friends | private</summary>
+	public static string LobbyVisibility {
+		get { return _lobbyVisibility.Value; }
+		set { _lobbyVisibility.Value = value; }
+	}
+
+	private static ConfigEntry<int> _revivePrice;
+	/// <summary>Roaches per team death for a revive (0 = free, -1 = no revives).</summary>
+	public static int RevivePrice {
+		get { return _revivePrice.Value; }
+		set { _revivePrice.Value = value; }
+	}
+
+	private static ConfigEntry<string> _coopMode;
+	/// <summary>teams | solo</summary>
+	public static string CoopMode {
+		get { return _coopMode.Value; }
+		set { _coopMode.Value = value; }
+	}
+
+	private static ConfigEntry<int> _maxPlayers;
+	public static int MaxPlayers {
+		get { return Mathf.Clamp(_maxPlayers.Value, 2, 8); }
+		set { _maxPlayers.Value = value; }
+	}
+
 	#endregion
 
 	/// <summary>
@@ -409,6 +436,19 @@ Active配置项控制玩家造成的伤害倍率 (信号枪灼烧除外)
 			"LobbyRule", "enemysync coop", true,
 			"Controls whether enemies synchronization is enabled by LobbyRule in lobby you host.\n" +
 			"控制由你开启的房间是否默认可以生物同步");
+
+		_lobbyVisibility = config.Bind<string>(
+			"LobbyRule", "visibility", "public",
+			"Who can see the lobby you host: public, friends or private. Saved from the lobby screen.");
+		_revivePrice = config.Bind<int>(
+			"LobbyRule", "revive price", 10,
+			"Roaches per team death for a revive (0 = free, -1 = no revives, the price is capped at 99). Saved from the lobby screen.");
+		_coopMode = config.Bind<string>(
+			"LobbyRule", "coop mode", "teams",
+			"teams: players pick a team and share its wallet; solo: everyone keeps their own. Saved from the lobby screen.");
+		_maxPlayers = config.Bind<int>(
+			"LobbyRule", "max players", 8,
+			"Player limit of the lobby you host (2-8). Saved from the lobby screen.");
 
 		#endregion
 
