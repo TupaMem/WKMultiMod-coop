@@ -1517,6 +1517,7 @@ public class MPCore : MonoSingleton<MPCore> {
 			// 找到对应id,发出传送请求
 			var writer = GetWriter(MPSteamworks.UserSteamId, ids[0], PacketType.PlayerTeleportMessage);
 			writer.Put(false);
+			MPPacketHandlers.TeleportRequests[ids[0]] = Time.unscaledTime;
 			_MPSteamworks.SendToPeer(ids[0], writer);
 		}
 	}

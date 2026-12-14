@@ -20,6 +20,9 @@ using static WKMPMod.Util.DictionaryExtensions;
 namespace WKMPMod.NetWork;
 
 public class MPPacketHandlers {
+	/// <summary>Peers we asked to teleport to (tpto) and when; only their answer is accepted.</summary>
+	public static readonly Dictionary<IDType, float> TeleportRequests = new();
+
 	/// <summary>
 	/// 主机/客户端接收PlayerDataUpdate: 处理玩家数据更新<br/>
 	/// 发送函数 <see cref="LocalPlayer.TrySendLocalPlayerData"/><br/>
@@ -223,7 +226,8 @@ public class MPPacketHandlers {
 
 			MPSteamworks.Instance.SendToPeer(senderId, writer);
 		} else {
-			// 响应包处理
+			// 响应包处理: only the answer to our own request, once
+			if (!TeleportRequests.Remove(senderId, out float askedAt) || Time.unscaledTime - askedAt > 15f) return;
 			var pos = reader.GetVector3();
 
 			// 对方背包物品补全处理
@@ -308,6 +312,8 @@ public class MPPacketHandlers {
 	/// </summary>
 	[MPPacketHandler(PacketType.RemoteCommand)]
 	private static void HandleRemoteCommand(IDType senderId, DataReader reader) {
+		// only the lobby host runs commands on other machines (pcmd/tcmd check this on the sending side only)
+		if (senderId != MPSteamworks.Instance.HostSteamId) return;
 		string command = reader.GetString();
 		CommandConsole.Log(Localization.GetLog("CommandConsole.PlayerIssuedCommand", new Friend(senderId).Name, command));
 		Patch_CommandConsole.ExecuteCommandForcefully(command);
@@ -322,6 +328,7 @@ public class MPPacketHandlers {
 	private static void HandleCheckRequest(IDType senderId, DataReader reader) {
 		string checkRequest = reader.GetString();
 		var player = ENT_Player.GetPlayer();
+		if (player == null) return;
 		string data = checkRequest switch {
 			"inventory" => "item: {" + GetInventoryItems() + "}",
 			"perk" => "perk: {" + GetPerks() + "}",
@@ -351,7 +358,7 @@ public class MPPacketHandlers {
 					itemsDict[item.prefabName]++;
 				}
 			}
-			return string.Join(",", itemsDict.Select((item, number) => $"{item}"));
+			return string.Join(",", itemsDict.Select(item => $"{item.Key}: {item.Value}"));
 		}
 		// 获取perk函数
 		string GetPerks() {
@@ -366,7 +373,7 @@ public class MPPacketHandlers {
 					perksDict[perk.id]++;
 				}
 			}
-			return string.Join(",", perksDict.Select((perk, number) => $"{perk}: {number.ToString()}, "));
+			return string.Join(", ", perksDict.Select(perk => $"{perk.Key}: {perk.Value}"));
 		}
 	}
 }
