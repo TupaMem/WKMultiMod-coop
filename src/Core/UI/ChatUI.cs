@@ -33,7 +33,7 @@ public class ChatUI : MonoSingleton<ChatUI> {
 
 	private void Update() {
 		if (!_open) {
-			if (CanOpen() && (Input.GetKeyDown(KeyCode.Return) || Input.GetKeyDown(KeyCode.KeypadEnter))) {
+			if (CanOpen() && ChatKeyDown()) {
 				// the same frame's input still holds this Enter, so the line starts on the next frame
 				_open = true;
 				_input.Clear();
@@ -64,6 +64,19 @@ public class ChatUI : MonoSingleton<ChatUI> {
 			} else if (c >= ' ' && c != '\u007f' && _input.Length < MAX_LENGTH) {
 				_input.Append(c);
 			}
+		}
+	}
+
+	/// <summary>The chat key from the options (Enter by default, the numpad Enter with it).</summary>
+	private static bool ChatKeyDown() {
+		var keyboard = UnityEngine.InputSystem.Keyboard.current;
+		if (keyboard == null) return Input.GetKeyDown(KeyCode.Return) || Input.GetKeyDown(KeyCode.KeypadEnter);
+		var key = MPConfig.ChatKey;
+		if (key == UnityEngine.InputSystem.Key.Enter && keyboard.numpadEnterKey.wasPressedThisFrame) return true;
+		try {
+			return keyboard[key].wasPressedThisFrame;
+		} catch {
+			return false;
 		}
 	}
 

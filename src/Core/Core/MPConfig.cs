@@ -16,7 +16,24 @@ public class MPConfig {
 
 	// 切换抓取/拖拽按键
 	private static ConfigEntry<string> _toggleKey;
-	public static string ToggleKey => _toggleKey.Value;
+	public static string ToggleKey {
+		get { return _toggleKey.Value; }
+		set { _toggleKey.Value = value; }
+	}
+
+	// the drone other players see while this player is a ghost (a prefab name)
+	private static ConfigEntry<string> _ghostDrone;
+	public static string GhostDrone {
+		get { return string.IsNullOrEmpty(_ghostDrone.Value) ? "Denizen_Drone" : _ghostDrone.Value; }
+		set { _ghostDrone.Value = value; }
+	}
+
+	// chat key (an Input System Key name)
+	private static ConfigEntry<string> _chatKey;
+	public static UnityEngine.InputSystem.Key ChatKey {
+		get { return Enum.TryParse<UnityEngine.InputSystem.Key>(_chatKey.Value, true, out var key) && key != UnityEngine.InputSystem.Key.None ? key : UnityEngine.InputSystem.Key.Enter; }
+		set { _chatKey.Value = value.ToString(); }
+	}
 
 	#region[网络相关]
 
@@ -42,7 +59,10 @@ public class MPConfig {
 
 	// 头顶名称标签字体最大值
 	private static ConfigEntry<float> _nameTagScale;
-	public static float NameTagScale => _nameTagScale.Value;
+	public static float NameTagScale {
+		get { return _nameTagScale.Value; }
+		set { _nameTagScale.Value = value; }
+	}
 
 	// 远程玩家模型 (默认值为 "default", 可以设置为 "slugcat" 来使用蛞蝓猫模型)
 	private static ConfigEntry<string> _remotePlayerModel;
@@ -216,6 +236,10 @@ public class MPConfig {
 		_toggleKey = config.Bind("Controls", "ToggleKey", "g",
 			"Press this key to switch between grab/drag mode\n" +
 			"按下此键切换抓取/拖拽状态");
+		_ghostDrone = config.Bind("RemotePlayer", "GhostDrone", "Denizen_Drone",
+			"The drone the other players see while you are a ghost (a game prefab name). Set from Options in the MULTI PLAY menu.");
+		_chatKey = config.Bind("Controls", "ChatKey", "Enter",
+			"Opens the chat line (an Input System key name, e.g. Enter, T, Slash). Set from Options in the MULTI PLAY menu.");
 
 		#region[网络相关]
 

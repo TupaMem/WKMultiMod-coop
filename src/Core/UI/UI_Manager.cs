@@ -354,6 +354,7 @@ public class UI_Manager : MonoSingleton<UI_Manager> {
 		refreshButton.onClick.AddListener(() => {
 			// 触发大厅列表刷新事件
 			/// <see cref="UI_LobbyListPane.Awake">
+			ShowOptions(false);
 			EventBusGame.NotifyRefreshLobbyList();
 		});
 
@@ -385,6 +386,29 @@ public class UI_Manager : MonoSingleton<UI_Manager> {
 
 		#endregion
 
+		#region[Options]
+
+		// The copied Play menu keeps its "Options" entry, but what it opened was stripped with the other mutator
+		// entries, so a click did nothing (also in the original mod). It now opens the player's own options pane.
+		var options = _mutators.transform.Find("Options");
+		if (options != null) {
+			foreach (var behaviour in options.GetComponents<MonoBehaviour>()) {
+				if (behaviour == null) continue;
+				string ns = behaviour.GetType().Namespace ?? "";
+				// keep the label (TMPro) and plain UI; drop the game's handlers and any other selectable
+				if (ns.StartsWith("TMPro") || (ns.StartsWith("UnityEngine") && !(behaviour is Selectable) && !(behaviour is UnityEngine.EventSystems.EventTrigger))) continue;
+				DestroyImmediate(behaviour);
+			}
+			var optionsButton = options.gameObject.AddComponent<Button>();
+			optionsButton.onClick.AddListener(() => ShowOptions(true));
+			if (_screenTabObjects != null && _mpLobbyPane != null) {
+				_optionsPane = UI_MPOptionsPane.Create(_screenTabObjects.transform, (RectTransform)_mpLobbyPane.transform,
+					refreshText.font, () => ShowOptions(false));
+			}
+		}
+
+		#endregion
+
 		// 调整层级 0号是标题 1号放刷新按钮 2号放Discord按钮 其他的隐藏
 		refresh.transform.SetSiblingIndex(1);
 		discord.transform.SetSiblingIndex(2);
@@ -398,6 +422,15 @@ public class UI_Manager : MonoSingleton<UI_Manager> {
 		}
 
 		return true;
+	}
+
+	private UI_MPOptionsPane? _optionsPane;
+
+	/// <summary>Options swaps the lobby list for the player's options; BACK and Refresh swap it back.</summary>
+	private void ShowOptions(bool show) {
+		if (_optionsPane == null || _mpLobbyPane == null) return;
+		_optionsPane.gameObject.SetActive(show);
+		_mpLobbyPane.SetActive(!show);
 	}
 
 	// 绑定标签页事件

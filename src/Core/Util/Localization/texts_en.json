@@ -617,5 +617,17 @@
     "TabButtonContainerNotFound": "[MP UI] Tab button container not found",
     "TabButtonTemplateNotFound": "[MP UI] Button template 'ModeButton_Custom' not found",
     "TabContentContainerNotFound": "[MP UI] Tab content container not found"
+  },
+  "UI_Options": {
+    "Title": "PLAYER OPTIONS",
+    "NamePlaceholder": "{0}",
+    "Model": "MODEL: {0}",
+    "Color": "COLOUR: {0}",
+    "NameTags": "NAME TAGS: {0}x",
+    "ChatKey": "CHAT KEY: {0}",
+    "GrabKey": "GRAB MODE KEY: {0}",
+    "PressKey": "PRESS A KEY (ESC CANCELS)",
+    "Back": "BACK",
+    "GhostDrone": "GHOST DRONE: {0}"
   }
 }

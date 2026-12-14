@@ -653,5 +653,17 @@
     "TabButtonContainerNotFound": "[MP UI] 标签页按钮容器未找到",
     "TabButtonTemplateNotFound": "[MP UI] 按钮模板 ModeButton_Custom 未找到",
     "TabContentContainerNotFound": "[MP UI] 标签页内容容器未找到"
+  },
+  "UI_Options": {
+    "Title": "玩家选项",
+    "NamePlaceholder": "{0}",
+    "Model": "模型: {0}",
+    "Color": "颜色: {0}",
+    "NameTags": "名牌大小: {0}x",
+    "ChatKey": "聊天键: {0}",
+    "GrabKey": "抓取模式键: {0}",
+    "PressKey": "请按键 (ESC 取消)",
+    "Back": "返回",
+    "GhostDrone": "幽灵无人机: {0}"
   }
 }

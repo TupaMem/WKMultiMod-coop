@@ -163,6 +163,17 @@ public class MPCore : MonoSingleton<MPCore> {
 		NOT_IN_LOBBY = Get("CommandConsole.NotInLobby");
 	}
 
+	/// <summary>Applies a new grab mode key (Options in the MULTI PLAY menu).</summary>
+	public void RebindToggleKey() {
+		try {
+			_toggleAction?.Dispose();
+			_toggleAction = new InputAction(name: "ToggleAction", binding: $"<Keyboard>/{MPConfig.ToggleKey}");
+			_toggleAction.Enable();
+		} catch (Exception ex) {
+			MPMain.LogError($"[MPCore] grab key: {ex.Message}");
+		}
+	}
+
 	void Update() {
 		// before the init gate: a member that quits to the menu is not initialized there, and must still publish that it left
 		GhostSync.PublishRunFlag();

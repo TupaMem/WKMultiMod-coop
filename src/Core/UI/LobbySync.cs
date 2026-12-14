@@ -1364,11 +1364,12 @@ public class LobbySync : MonoSingleton<LobbySync> {
 		badge.outlineColor = Color.black;
 
 		// ready dot on the picture's bottom-right corner: a dark ring around a green / red disc
-		var ring = NewCircle("ReadyDot", frameGo.transform, new Color(0.08f, 0.08f, 0.09f, 1f), 22f);
+		// pixel art: both discs are drawn on the same 8x8 grid and shown at 16x16 (2x2 per pixel), so the pixels line up
+		var ring = NewCircle("ReadyDot", frameGo.transform, new Color(0.08f, 0.08f, 0.09f, 1f), PixelDisc(4f));
 		var ringRect = (RectTransform)ring.transform;
 		ringRect.anchorMin = ringRect.anchorMax = new Vector2(1f, 0f);
-		ringRect.anchoredPosition = new Vector2(-3f, 3f);
-		NewCircle("Fill", ring.transform, NOT_READY_COLOR, 15f);
+		ringRect.anchoredPosition = new Vector2(-2f, 2f);
+		NewCircle("Fill", ring.transform, NOT_READY_COLOR, PixelDisc(2.6f));
 
 		var name = NewText("Name", go.transform, font, 15.3f, Color.white, TextAlignmentOptions.TopLeft);
 		PlaceBelow((RectTransform)name.transform, AVATAR_PX + 2f, 24f, CARD_WIDTH);
@@ -1383,37 +1384,41 @@ public class LobbySync : MonoSingleton<LobbySync> {
 	private static readonly Color NOT_READY_COLOR = new Color(0.95f, 0.25f, 0.26f, 1f); // Discord do-not-disturb red
 	private static readonly Color NO_TEAM_COLOR = new Color(0.55f, 0.55f, 0.58f, 1f);
 
-	private static Sprite? _circle;
+	private const int DOT_GRID = 8;   // texture pixels
+	private const int DOT_PX = 16;    // shown size: 2x2 per texture pixel
+	private static readonly Dictionary<float, Sprite> _discs = new();
 
-	/// <summary>A disc sprite made once at runtime (the game ships no plain circle for UI).</summary>
-	private static Sprite Circle() {
-		if (_circle != null) return _circle;
-		const int size = 64;
-		var texture = new Texture2D(size, size, TextureFormat.RGBA32, false) { filterMode = FilterMode.Bilinear };
-		var pixels = new Color32[size * size];
-		float r = size / 2f;
-		for (int y = 0; y < size; y++) {
-			for (int x = 0; x < size; x++) {
-				float dx = x + 0.5f - r, dy = y + 0.5f - r;
-				// one pixel of anti-aliased edge
-				float a = Mathf.Clamp01(r - Mathf.Sqrt(dx * dx + dy * dy));
-				pixels[y * size + x] = new Color32(255, 255, 255, (byte)(a * 255));
+	/// <summary>A hard-edged disc of the given radius on an 8x8 grid, point-filtered (no smoothing).</summary>
+	private static Sprite PixelDisc(float radius) {
+		if (_discs.TryGetValue(radius, out var cached) && cached != null) return cached;
+		var texture = new Texture2D(DOT_GRID, DOT_GRID, TextureFormat.RGBA32, false) {
+			filterMode = FilterMode.Point,
+			wrapMode = TextureWrapMode.Clamp,
+		};
+		var pixels = new Color32[DOT_GRID * DOT_GRID];
+		float c = DOT_GRID / 2f;
+		for (int y = 0; y < DOT_GRID; y++) {
+			for (int x = 0; x < DOT_GRID; x++) {
+				float dx = x + 0.5f - c, dy = y + 0.5f - c;
+				bool inside = dx * dx + dy * dy <= radius * radius;
+				pixels[y * DOT_GRID + x] = new Color32(255, 255, 255, (byte)(inside ? 255 : 0));
 			}
 		}
 		texture.SetPixels32(pixels);
 		texture.Apply();
-		_circle = Sprite.Create(texture, new Rect(0, 0, size, size), new Vector2(0.5f, 0.5f));
-		return _circle;
+		var sprite = Sprite.Create(texture, new Rect(0, 0, DOT_GRID, DOT_GRID), new Vector2(0.5f, 0.5f));
+		_discs[radius] = sprite;
+		return sprite;
 	}
 
-	private static Image NewCircle(string name, Transform parent, Color color, float diameter) {
+	private static Image NewCircle(string name, Transform parent, Color color, Sprite sprite) {
 		var go = new GameObject(name, typeof(RectTransform), typeof(Image));
 		go.transform.SetParent(parent, false);
 		var image = go.GetComponent<Image>();
-		image.sprite = Circle();
+		image.sprite = sprite;
 		image.color = color;
 		image.raycastTarget = false;
-		((RectTransform)go.transform).sizeDelta = new Vector2(diameter, diameter);
+		((RectTransform)go.transform).sizeDelta = new Vector2(DOT_PX, DOT_PX);
 		return image;
 	}
 
