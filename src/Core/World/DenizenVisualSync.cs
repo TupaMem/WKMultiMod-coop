@@ -165,7 +165,7 @@ public class DenizenVisualSync : Singleton<DenizenVisualSync>, ISyncModule {
 	private void Refresh() {
 		_barnacles.Clear();
 		_tongueOwner.Clear();
-		foreach (var barnacle in UnityEngine.Object.FindObjectsOfType<DEN_Barnacle>(true)) {
+		foreach (var barnacle in LiveObjects<DEN_Barnacle>.Alive()) {
 			ulong key = KeyOf(barnacle);
 			_barnacles[key] = barnacle;
 			if (barnacle.tongueInterface is Barnacle_Tongue_Interface_Module_Basic basic) {
@@ -175,7 +175,7 @@ public class DenizenVisualSync : Singleton<DenizenVisualSync>, ISyncModule {
 			}
 		}
 		_turrets.Clear();
-		foreach (var turret in UnityEngine.Object.FindObjectsOfType<DEN_Turret>(true)) _turrets[KeyOf(turret)] = turret;
+		foreach (var turret in LiveObjects<DEN_Turret>.Alive()) _turrets[KeyOf(turret)] = turret;
 	}
 
 	/// <summary>

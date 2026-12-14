@@ -116,7 +116,7 @@ public class DeviceSync : Singleton<DeviceSync>, ISyncModule {
 		}
 		if (_refreshTick.TryTick()) {
 			_levers.Clear();
-			foreach (var lever in UnityEngine.Object.FindObjectsOfType<CL_HoldLever>(true)) _levers[KeyOf(lever)] = lever;
+			foreach (var lever in LiveObjects<CL_HoldLever>.Alive()) _levers[KeyOf(lever)] = lever;
 		}
 		if (!_leverTick.TryTick()) return;
 		foreach (var kv in _levers) {

@@ -201,7 +201,6 @@ public class RemotePlayer : GameEntity {
 
 		if (_damageSourceFrame == Time.frameCount) sourceEntity = _damageSourceEntity;
 
-		MPMain.LogTest($"[MP RP AddForce] source: {source} sourceEntity: {sourceEntity?.name ?? "Unknown"}");
 
 		
 		if (sourceEntity == ENT_Player.GetPlayer() || source == "explosion")
