@@ -4,6 +4,7 @@ using Steamworks;
 using Steamworks.Data;
 using System;
 using System.Collections;
+using System.Linq;
 using TMPro;
 using UnityEngine;
 using UnityEngine.EventSystems;
@@ -24,6 +25,7 @@ public class UI_LobbyJoinButton : MonoBehaviour, IPointerEnterHandler, IPointerE
 	public M_Gamemode? gamemode;                // 关联的游戏模式
 	public bool isOfficialGamemodes;            // 是否为官方游戏模式(影响显示逻辑)
 	public GameModeData? gameModeData;           // 游戏模式数据(仅官方游戏模式有效,包含名称, 图标, 饰品和设置等信息)
+	public bool Joinable;                       // known mode, same version, a free seat; the list puts these first
 
 	#endregion
 
@@ -69,6 +71,12 @@ public class UI_LobbyJoinButton : MonoBehaviour, IPointerEnterHandler, IPointerE
 		// 添加点击事件监听
 		btnComp?.onClick.RemoveAllListeners();
 		btnComp!.onClick.AddListener(async () => {
+			// say why before trying: Steam would only answer with a bare failure
+			string? blocked = JoinBlockedReason();
+			if (blocked != null) {
+				MPCore.SystemMessage(blocked, UI_Manager.UIDisplayType.TipHeader);
+				return;
+			}
 			// 禁用按钮并显示加入中状态
 			Joining();
 			try {
@@ -170,10 +178,16 @@ public class UI_LobbyJoinButton : MonoBehaviour, IPointerEnterHandler, IPointerE
 			unlockIcon?.gameObject.SetActive(false);
 			unlockText?.text = "";
 		}
-		// 设置按钮交互和透明度
+		bool full = lobby.MaxMembers > 0 && lobby.MemberCount >= lobby.MaxMembers;
+		if (isOfficialGamemodes && isCompatible && full) {
+			unlockIcon?.gameObject.SetActive(true);
+			unlockText?.text = Localization.Get("UI_LobbyJoinButton.LobbyFull");
+		}
+		// a row that cannot be joined is dimmed and not clickable (an incompatible version used to stay clickable)
+		Joinable = isOfficialGamemodes && isCompatible && !full;
 		if (group != null) {
-			group.interactable = isOfficialGamemodes;
-			group.alpha = isOfficialGamemodes ? 1f : 0.5f;
+			group.interactable = Joinable;
+			group.alpha = Joinable ? 1f : 0.5f;
 		}
 		// 官方游戏模式显示胶囊图标,自定义游戏模式不显示(后续可以考虑添加自定义图标支持)
 		if (isOfficialGamemodes) {
@@ -185,7 +199,9 @@ public class UI_LobbyJoinButton : MonoBehaviour, IPointerEnterHandler, IPointerE
 		if (lobbyName != null) {
 			lobbyName.richText = false; // 关闭Unity富文本
 			string displayName = string.IsNullOrEmpty(nameData) ? lobby.Id.ToString() : nameData;
-			lobbyName.text = $"{displayName} \n({lobby.MemberCount}/{lobby.MaxMembers})";
+			string running = lobby.GetData(MPKeys.LOBBY_PHASE) == LobbySync.PHASE_RUN
+				? " · " + Localization.Get("UI_LobbyJoinButton.RunInProgress") : "";
+			lobbyName.text = $"{displayName} \n({lobby.MemberCount}/{lobby.MaxMembers}){running}";
 		}
 	}
 
@@ -265,8 +281,32 @@ public class UI_LobbyJoinButton : MonoBehaviour, IPointerEnterHandler, IPointerE
 		// 显示最长10秒的Loading,实际关闭由JoinSuccess或JoinFailed触发
 		EventBusGame.NotifyShowLoading(10f);
 	}
+	/// <summary>Why this lobby cannot be joined right now, or null.</summary>
+	private string? JoinBlockedReason() {
+		try {
+			var kicked = lobby.GetData(MPKeys.KICKED);
+			if (!string.IsNullOrEmpty(kicked)
+				&& kicked.Split(',').Any(part => part.Trim() == MPSteamworks.UserSteamId.ToString())) {
+				return Localization.Get("UI_LobbyJoinButton.JoinKicked");
+			}
+			if (lobby.MaxMembers > 0 && lobby.MemberCount >= lobby.MaxMembers) return Localization.Get("UI_LobbyJoinButton.JoinFull");
+		} catch {
+			// let Steam decide
+		}
+		return null;
+	}
+
 	// 加入失败 - 目前没有额外逻辑
 	public void JoinFailed() {
+		var result = MPSteamworks.Instance.LastJoinResult;
+		string reason = result switch {
+			RoomEnter.Full => Localization.Get("UI_LobbyJoinButton.JoinFull"),
+			RoomEnter.DoesntExist => Localization.Get("UI_LobbyJoinButton.JoinGone"),
+			RoomEnter.Banned => Localization.Get("UI_LobbyJoinButton.JoinBanned"),
+			RoomEnter.Limited => Localization.Get("UI_LobbyJoinButton.JoinLimited"),
+			_ => Localization.Get("UI_LobbyJoinButton.JoinError", result.ToString()),
+		};
+		MPCore.SystemMessage(reason, UI_Manager.UIDisplayType.TipHeader);
 		MPCore.SetStatus(MPStatus.LOBBY_MASK, MPStatus.LobbyConnectionError);
 		MPCore.Instance.ResetStateVariables();
 		// 恢复同一标签页内按钮点击

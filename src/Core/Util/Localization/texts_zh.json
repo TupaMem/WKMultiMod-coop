@@ -545,7 +545,15 @@
     "UnableToRetrieveLobbyVersion": "无法验证大厅版本",
     "UnknownGamemode": "未知游戏模式",
     "VersionIncompatible": "版本不兼容\n网络包不同步\n{0}",
-    "VersionMatch": "版本匹配\n{0}"
+    "VersionMatch": "版本匹配\n{0}",
+    "LobbyFull": "大厅已满",
+    "RunInProgress": "游戏进行中",
+    "JoinFull": "无法加入: 大厅已满.",
+    "JoinKicked": "无法加入: 你已被踢出该大厅.",
+    "JoinGone": "无法加入: 大厅已不存在.",
+    "JoinBanned": "无法加入: 你被禁止加入该大厅.",
+    "JoinLimited": "无法加入: 你的 Steam 账户受限.",
+    "JoinError": "加入大厅失败 ({0})."
   },
   "UI_LobbyListPane": {
     "ButtonComponentNotFound": "[MP UI] Button组件未找到: {0}",
@@ -591,7 +599,20 @@
     "Leave": "Leave",
     "ReadyCount": "READY ({0}/{1})",
     "NotReadyCount": "PLAYERS NOT READY ({0}/{1})",
-    "PlayersNotReady": "玩家未准备 ({0}/{1})"
+    "PlayersNotReady": "玩家未准备 ({0}/{1})",
+    "StatusWaitingFor": "等待: {0}",
+    "StatusHostConfirm": "所有人已准备. 先按 准备, 再按 开始.",
+    "StatusWaitingHost": "所有人已准备. 等待房主.",
+    "StatusHostCanStart": "所有人已准备. 按 开始 启动游戏.",
+    "StatusClientAllReady": "所有人已准备. 由房主开始游戏.",
+    "StatusAlone": "大厅中只有你. 按 开始 启动游戏.",
+    "StatusLateJoin": "游戏进行中. 按 加入游戏 以幽灵身份进入.",
+    "You": "你",
+    "ActionHost": "房主",
+    "ActionKick": "踢出",
+    "Confirm": "确认",
+    "ConfirmTransfer": "将房主转让给 {0}?",
+    "ConfirmKick": "踢出 {0}?\n在大厅关闭前该玩家无法再加入."
   },
   "UI_Manager": {
     "ButtonTemplateNotFound": "[MP UI] 按钮模板 'Cosmetics' 未找到",

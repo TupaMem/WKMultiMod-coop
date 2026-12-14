@@ -104,6 +104,9 @@ public class LobbySync : MonoSingleton<LobbySync> {
 			StartCoroutine(OpenLobbyFromData());
 		}
 
+		// a kicked client leaves from the run too, not only from the lobby screen
+		CheckKicked();
+
 		if (!UiOpen) return;
 
 		// the panel is destroyed together with the main-menu scene
@@ -111,8 +114,6 @@ public class LobbySync : MonoSingleton<LobbySync> {
 			CloseUi();
 			return;
 		}
-
-		CheckKicked();
 
 		if (Time.unscaledTime < _nextPoll) return;
 		_nextPoll = Time.unscaledTime + POLL_INTERVAL;
@@ -485,6 +486,7 @@ public class LobbySync : MonoSingleton<LobbySync> {
 		HideMultiPlay(_panel, false);
 		_leaveConfirmOpen = false;
 		_cardRow = null;
+		_statusLine = null;
 		_playImageColor = null;
 		_playTextColor = null;
 		UiOpen = false;
@@ -858,6 +860,14 @@ public class LobbySync : MonoSingleton<LobbySync> {
 			fitter.horizontalFit = ContentSizeFitter.FitMode.PreferredSize;
 			fitter.verticalFit = ContentSizeFitter.FitMode.PreferredSize;
 			_cardRow = _avatarRoot;
+
+			// one line under the cards says what the lobby waits for
+			_statusLine = NewText("MP Lobby Status", _avatarRoot.transform, GetPanelFont(panel), 15f, Color.white, TextAlignmentOptions.TopLeft);
+			_statusLine.richText = false;
+			_statusLine.textWrappingMode = TextWrappingModes.Normal;
+			_statusLine.outlineWidth = 0.15f;
+			_statusLine.outlineColor = Color.black;
+			((RectTransform)_statusLine.transform).sizeDelta = new Vector2(STATUS_WIDTH, 60f);
 		}
 
 		if (_modeButton == null || _modeButton.transform.parent != tab) {
@@ -875,6 +885,8 @@ public class LobbySync : MonoSingleton<LobbySync> {
 	}
 
 	private GameObject? _cardRow;
+	private TextMeshProUGUI? _statusLine;
+	private const float STATUS_WIDTH = 280f;
 
 	/// <summary>The mod's MULTI PLAY button belongs to the single-player screen, not to the lobby.</summary>
 	private static void HideMultiPlay(UI_GamemodeScreen_Panel? panel, bool hide) {
@@ -1023,7 +1035,38 @@ public class LobbySync : MonoSingleton<LobbySync> {
 				if (teams && team != "") parts.Add(Localization.Get("LobbySync.BadgeTeam", team));
 				badge.text = string.Join(" ", parts);
 			}
+
+			// the host manages the others from their cards
+			var actions = card.transform.Find("Actions");
+			if (actions != null) {
+				bool show = MPSteamworks.IsHost && id != MPSteamworks.UserSteamId;
+				if (actions.gameObject.activeSelf != show) actions.gameObject.SetActive(show);
+			}
 		}
+
+		RefreshStatusLine(members, hostId);
+	}
+
+	/// <summary>What the lobby waits for, in words: who is not ready, or who presses what next.</summary>
+	private void RefreshStatusLine(List<Friend> members, ulong hostId) {
+		if (_statusLine == null) return;
+		_statusLine.transform.SetAsLastSibling();
+		string text;
+		if (_lateJoin) {
+			text = Localization.Get("LobbySync.StatusLateJoin");
+		} else if (members.Count <= 1) {
+			text = Localization.Get("LobbySync.StatusAlone");
+		} else {
+			var waiting = members
+				.Where(m => m.Id.Value != hostId && !IsReady(m.Id.Value))
+				.Select(m => m.Id.Value == MPSteamworks.UserSteamId ? Localization.Get("LobbySync.You") : m.Name)
+				.ToList();
+			bool host = MPSteamworks.IsHost;
+			if (waiting.Count > 0) text = Localization.Get("LobbySync.StatusWaitingFor", string.Join(", ", waiting));
+			else if (!IsReady(hostId)) text = Localization.Get(host ? "LobbySync.StatusHostConfirm" : "LobbySync.StatusWaitingHost");
+			else text = Localization.Get(host ? "LobbySync.StatusHostCanStart" : "LobbySync.StatusClientAllReady");
+		}
+		if (_statusLine.text != text) _statusLine.text = text;
 	}
 
 	/// <summary>Ready flag: the host is a player too and confirms its readiness like everybody else.</summary>
@@ -1060,6 +1103,24 @@ public class LobbySync : MonoSingleton<LobbySync> {
 		var button = frameGo.GetComponent<Button>();
 		button.targetGraphic = frame;
 		button.onClick.AddListener(() => OnAvatarClicked(friend.Id.Value));
+
+		// host actions to the right of the picture, shown by RefreshAvatars for the other players' cards
+		var actionsGo = new GameObject("Actions", typeof(RectTransform), typeof(VerticalLayoutGroup));
+		actionsGo.transform.SetParent(go.transform, false);
+		var actionsRect = (RectTransform)actionsGo.transform;
+		actionsRect.anchorMin = actionsRect.anchorMax = new Vector2(0f, 1f);
+		actionsRect.pivot = new Vector2(0f, 1f);
+		actionsRect.anchoredPosition = new Vector2(AVATAR_PX + 6f, 0f);
+		actionsRect.sizeDelta = new Vector2(CARD_WIDTH - AVATAR_PX - 6f, AVATAR_PX);
+		var actionsLayout = actionsGo.GetComponent<VerticalLayoutGroup>();
+		actionsLayout.spacing = 4f;
+		actionsLayout.childControlWidth = actionsLayout.childControlHeight = true;
+		actionsLayout.childForceExpandWidth = actionsLayout.childForceExpandHeight = true;
+		AddCardAction(actionsGo.transform, font, Localization.Get("LobbySync.ActionHost"), new Color(0.2f, 0.32f, 0.5f, 0.95f),
+			() => ConfirmHostAction(friend, "LobbySync.ConfirmTransfer", () => HostTransfer(friend.Id.Value)));
+		AddCardAction(actionsGo.transform, font, Localization.Get("LobbySync.ActionKick"), new Color(0.5f, 0.16f, 0.14f, 0.95f),
+			() => ConfirmHostAction(friend, "LobbySync.ConfirmKick", () => HostKick(friend.Id.Value)));
+		actionsGo.SetActive(false);
 
 		var pictureGo = new GameObject("Picture", typeof(RectTransform), typeof(Image));
 		pictureGo.transform.SetParent(frameGo.transform, false);
@@ -1150,34 +1211,45 @@ public class LobbySync : MonoSingleton<LobbySync> {
 		}
 	}
 
+	/// <summary>A click on a picture opens the player's Steam profile.</summary>
 	private void OnAvatarClicked(ulong playerId) {
-		if (!MPSteamworks.IsHost || playerId == MPSteamworks.UserSteamId) return;
+		try {
+			SteamFriends.OpenUserOverlay(playerId, "steamid");
+		} catch (Exception ex) {
+			MPMain.LogWarning($"[LobbySync] profile overlay: {ex.Message}");
+		}
+	}
+
+	/// <summary>One confirm dialog per host action. Cancel is the close button: Esc and the default button do nothing.</summary>
+	private void ConfirmHostAction(Friend friend, string bodyKey, Action action) {
+		if (!MPSteamworks.IsHost) return;
 		var manager = CL_OverlayUIManager.instance?.messageManager;
 		if (manager == null) return;
-
-		var friend = new Friend(playerId);
 		manager.CreateMessage(new Message_Manager.Message_Packet {
 			type = "default",
-			message = Localization.Get("LobbySync.ManageBody", friend.Name),
+			message = Localization.Get(bodyKey, friend.Name),
 			closeText = Localization.Get("LobbySync.Nevermind"),
-			aText = Localization.Get("LobbySync.Manage"),
+			aText = Localization.Get("LobbySync.Confirm"),
 			screenPos = Vector2.zero,
-			optionAFunction = () => ShowManageActions(friend)
+			optionAFunction = action
 		});
 	}
 
-	private void ShowManageActions(Friend friend) {
-		var manager = CL_OverlayUIManager.instance?.messageManager;
-		if (manager == null) return;
-		manager.CreateMessage(new Message_Manager.Message_Packet {
-			type = "default",
-			message = Localization.Get("LobbySync.ManageActions", friend.Name),
-			closeText = Localization.Get("LobbySync.TransferHost"),
-			aText = Localization.Get("LobbySync.Kick"),
-			screenPos = Vector2.zero,
-			closeFunction = () => HostTransfer(friend.Id.Value),
-			optionAFunction = () => HostKick(friend.Id.Value)
-		});
+	private static void AddCardAction(Transform parent, TMP_FontAsset? font, string label, Color color, Action onClick) {
+		var go = new GameObject("Action " + label, typeof(RectTransform), typeof(Image), typeof(Button));
+		go.transform.SetParent(parent, false);
+		var image = go.GetComponent<Image>();
+		image.color = color;
+		var button = go.GetComponent<Button>();
+		button.targetGraphic = image;
+		button.onClick.AddListener(() => onClick());
+		var text = NewText("Label", go.transform, font, 12f, Color.white, TextAlignmentOptions.Center);
+		text.fontStyle = FontStyles.Bold;
+		text.text = label;
+		var rect = (RectTransform)text.transform;
+		rect.anchorMin = Vector2.zero;
+		rect.anchorMax = Vector2.one;
+		rect.offsetMin = rect.offsetMax = Vector2.zero;
 	}
 
 	#endregion
@@ -1389,7 +1461,6 @@ public class LobbySync : MonoSingleton<LobbySync> {
 			if (UiOpen && !MPSteamworks.IsHost) ApplyHostSettingsFromLobby();
 		}
 
-		if (changedData.ContainsKey(MPKeys.KICKED) && UiOpen) CheckKicked();
 	}
 
 	private void HandleLobbyHostChanged(Friend oldHost, bool wasHost) {

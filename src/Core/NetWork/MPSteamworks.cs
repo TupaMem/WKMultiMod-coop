@@ -442,6 +442,43 @@ public class MPSteamworks : MonoSingleton<MPSteamworks>, ISocketManager {
 	/// <summary>
 	/// 处理消息队列: 消息队列->ReceiveSteamData总线
 	/// </summary>
+	#region[Kick]
+
+	private HashSet<ulong> _kicked = new();
+	private float _kickedReadAt = -10f;
+
+	/// <summary>
+	/// True if the host put this player on the lobby's kicked list. Every peer enforces it, not only the kicked
+	/// client: connections to them are closed and refused, their packets are dropped. The list is re-read at most
+	/// once a second.
+	/// </summary>
+	public bool IsKicked(ulong id) {
+		if (id == 0 || !_currentLobby.Id.IsValid) return false;
+		if (Time.unscaledTime - _kickedReadAt > 1f) {
+			_kickedReadAt = Time.unscaledTime;
+			var list = new HashSet<ulong>();
+			try {
+				var raw = _currentLobby.GetData(MPKeys.KICKED);
+				if (!string.IsNullOrEmpty(raw)) {
+					foreach (var part in raw.Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries)) {
+						if (ulong.TryParse(part.Trim(), out var kickedId)) list.Add(kickedId);
+					}
+				}
+			} catch {
+				// keep the last known list
+				list = _kicked;
+			}
+			foreach (var newly in list.Where(k => !_kicked.Contains(k) && k != UserSteamId)) {
+				if (_outgoingConnections.TryGetValue(newly, out var manager)) manager.Connection.Close();
+				if (_allConnections.TryGetValue(newly, out var connection)) connection.Close();
+			}
+			_kicked = list;
+		}
+		return _kicked.Contains(id);
+	}
+
+	#endregion
+
 	private void ProcessMessageQueue() {
 		long perfStart = WKMPMod.Util.PerfProbe.Now();
 		ProcessMessageQueueCore();
@@ -462,6 +499,7 @@ public class MPSteamworks : MonoSingleton<MPSteamworks>, ISocketManager {
 
 		while (processedCount < maxMessagesPerFrame && !OverBudget(budgetStart, budgetMs) && _messageQueue.TryDequeue(out var message)) {
 			try {
+				if (IsKicked(message.SenderId)) continue;
 				// 使用 ArraySegment 包装
 				long msgStart = System.Diagnostics.Stopwatch.GetTimestamp();
 				var segment = new ArraySegment<byte>(message.Data, 0, message.Length);
@@ -551,6 +589,7 @@ public class MPSteamworks : MonoSingleton<MPSteamworks>, ISocketManager {
 	/// </summary>
 	public void ConnectToPlayer(SteamId steamId) {
 		try {
+			if (IsKicked(steamId.Value)) return;
 			if (_outgoingConnections.ContainsKey(steamId)) {
 				MPMain.LogWarning(Localization.GetLog("MPSteamworks.AlreadyConnected", steamId.ToString()));
 				return;
@@ -677,7 +716,11 @@ public class MPSteamworks : MonoSingleton<MPSteamworks>, ISocketManager {
 	/// <summary>
 	/// 加入大厅(客户端模式)- 异步版本
 	/// </summary>
+	/// <summary>Steam's answer to the last join attempt; Error when the join failed before or after Steam answered.</summary>
+	public RoomEnter LastJoinResult { get; private set; }
+
 	public async Task<bool> JoinRoomAsync(Lobby lobby) {
+		LastJoinResult = RoomEnter.Error;
 		// 清理全部连接
 		DisconnectAll();
 
@@ -686,6 +729,7 @@ public class MPSteamworks : MonoSingleton<MPSteamworks>, ISocketManager {
 
 			// 核心改变:直接 await 任务
 			RoomEnter result = await lobby.Join();
+			LastJoinResult = result;
 
 			MPMain.LogTest("MPSW JoinRoom B");
 
@@ -958,8 +1002,8 @@ public class MPSteamworks : MonoSingleton<MPSteamworks>, ISocketManager {
 	/// </summary>
 	public IEnumerator ConnectionController(SteamId targetId, float waitTime) {
 		yield return new WaitForSecondsRealtime(waitTime);
-		// 目标不在大厅或自己不在大厅 时退出连接流程
-		if (!IsInLobby || !IsMemberInLobby(targetId)) {
+		// 目标不在大厅或自己不在大厅 时退出连接流程 (a kicked player is never reconnected)
+		if (!IsInLobby || !IsMemberInLobby(targetId) || IsKicked(targetId.Value)) {
 			_connectionCoroutines.Remove(targetId);
 			yield break;
 		}
@@ -1060,6 +1104,10 @@ public class MPSteamworks : MonoSingleton<MPSteamworks>, ISocketManager {
 	// 有玩家正在接入
 	void ISocketManager.OnConnecting(Connection connection, ConnectionInfo info) {
 		MPMain.LogInfo(Localization.GetLog("MPSteamworks.PlayerConnecting", info.Identity.SteamId.ToString()));
+		if (IsKicked(info.Identity.SteamId.Value)) {
+			connection.Close();
+			return;
+		}
 		connection.Accept();
 	}
 

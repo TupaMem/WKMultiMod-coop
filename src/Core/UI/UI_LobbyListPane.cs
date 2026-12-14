@@ -99,6 +99,15 @@ public class UI_LobbyListPane : MonoBehaviour {
 			}
 		}
 
+		// joinable lobbies first, fuller ones before emptier ones
+		foreach (var button in LobbyDic.Values
+			.Where(b => b != null)
+			.OrderByDescending(b => b.Joinable)
+			.ThenByDescending(b => b.lobby.MemberCount)
+			.ToList()) {
+			button.transform.SetAsLastSibling();
+		}
+
 		//StartCoroutine(CreateLobby());
 
 		// 添加新的大厅对应的UI_LobbyButton

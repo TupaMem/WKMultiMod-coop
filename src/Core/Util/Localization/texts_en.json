@@ -509,7 +509,15 @@
     "UnableToRetrieveLobbyVersion": "Unable to retrieve lobby version",
     "UnknownGamemode": "Unknown gamemode",
     "VersionIncompatible": "Version incompatible\nnetwork packets are out of sync\n{0}",
-    "VersionMatch": "Version matches\n{0}"
+    "VersionMatch": "Version matches\n{0}",
+    "LobbyFull": "Lobby is full",
+    "RunInProgress": "run in progress",
+    "JoinFull": "Cannot join: the lobby is full.",
+    "JoinKicked": "Cannot join: you were kicked from this lobby.",
+    "JoinGone": "Cannot join: the lobby no longer exists.",
+    "JoinBanned": "Cannot join: you are banned from this lobby.",
+    "JoinLimited": "Cannot join: your Steam account is limited.",
+    "JoinError": "Could not join the lobby ({0})."
   },
   "UI_LobbyListPane": {
     "ButtonComponentNotFound": "[MP UI] Button component not found: {0}",
@@ -555,7 +563,20 @@
     "Leave": "Leave",
     "ReadyCount": "READY ({0}/{1})",
     "NotReadyCount": "PLAYERS NOT READY ({0}/{1})",
-    "PlayersNotReady": "PLAYERS NOT READY ({0}/{1})"
+    "PlayersNotReady": "PLAYERS NOT READY ({0}/{1})",
+    "StatusWaitingFor": "Waiting for: {0}",
+    "StatusHostConfirm": "Everyone is ready. Press READY, then PLAY.",
+    "StatusWaitingHost": "Everyone is ready. Waiting for the host.",
+    "StatusHostCanStart": "Everyone is ready. Press PLAY to start.",
+    "StatusClientAllReady": "Everyone is ready. The host starts the run.",
+    "StatusAlone": "You are alone in the lobby. Press PLAY to start.",
+    "StatusLateJoin": "A run is in progress. Press JOIN RUN to enter it as a ghost.",
+    "You": "you",
+    "ActionHost": "HOST",
+    "ActionKick": "KICK",
+    "Confirm": "Confirm",
+    "ConfirmTransfer": "Make {0} the host?",
+    "ConfirmKick": "Kick {0}?\nThey cannot come back until the lobby closes."
   },
   "UI_Manager": {
     "ButtonTemplateNotFound": "[MP UI] Button template 'Cosmetics' not found",
